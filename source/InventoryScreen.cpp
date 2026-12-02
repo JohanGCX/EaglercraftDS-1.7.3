@@ -1,78 +1,28 @@
 #include "InventoryScreen.h"
+#include "Profiler.h"
 #include "GameplayHotbar.h"
 #include "BlockType.h"
 #include "terrain.h"
-#include "inventoryMenu.h"
+#include "ScreenImage.h"
+#include "SlotPartial.h"
 #include "items.h"
 #include "AnimItems.h"
 #include "CraftingScreen.h"
 
 #include <nds.h>
+#include "IconDraw.h"
 
 int InventoryScreen::bgId = -1;
+static u16* s_fb = nullptr;   // 1.1: drawing target (the RAM back buffer while the screen is composed)
 
 // Reutilizamos la misma imagen base de la hotbar como fondo (ya tiene
 // el marco de los 9 slots superiores dibujado) — el resto de la
 // grilla se dibuja encima directamente en VRAM
-static u8 getTerrainPixelIndex(int px, int py) {
-    const u8* data = (const u8*)terrainBitmap;
-    return data[py * 256 + px];
-}
 
-static u8 getItemsPixelIndex(int px, int py) {
-    const int anim = AnimItems::pixelOverride(px, py);   // brujula y reloj: el cuadro de ahora
-    if (anim >= 0) return (u8)anim;
-    const u8* data = (const u8*)itemsBitmap;
-    return data[py * 256 + px];
-}
 
-static void drawIconAt(int slotX, int slotY, BlockType type) {
-    TextureCell top, side, bottom;
-    getBlockTextures(type, top, side, bottom);
-    if (type == BlockType::JUKEBOX || isPistonBase(type)) side = top;   // el icono muestra la cara de arriba: la ranura del disco y el frente del piston (normal o pegajoso)
 
-    bool isLeaves = isLeavesBlock(type);
 
-    u8 tintR, tintG, tintB;
-    if (isLeaves) {
-        getGrassTint(type, false, tintR, tintG, tintB);
-    } else {
-        tintR = tintG = tintB = 255;
-    }
-
-    u16* fb = (u16*)bgGetGfxPtr(InventoryScreen::getBgId());
-
-    bool fromItems = usesItemAtlas(type);
-
-    // Boton y placas de presion: la textura se encoge para imitar en 2D la forma del bloque colocado
-    int x0 = 0, x1 = 24, y0 = 0, y1 = 24;
-    if (type == BlockType::BUTTON)            { x0 = 6; x1 = 18; y0 = 8;  y1 = 16; }   // rectangulo de 12 x 8
-    else if (isPlateBlock(type))              { x0 = 2; x1 = 22; y0 = 11; y1 = 14; }   // 20 x 3
-    const int w = x1 - x0, h = y1 - y0;
-
-    for (int dy = y0; dy < y1; dy++) {
-        int srcY = side.row * 16 + ((dy - y0) * 16) / h;
-        for (int dx = x0; dx < x1; dx++) {
-            if (!iconShapeVisible(type, dx, dy, 24)) continue;   // losas, escaleras y valla: silueta propia
-            int srcX = side.col * 16 + ((dx - x0) * 16) / w;
-
-            u8 index = fromItems ? getItemsPixelIndex(srcX, srcY) : getTerrainPixelIndex(srcX, srcY);
-            if (index == 0) continue; // transparente: se ve el fondo del slot
-            u16 pal = fromItems ? itemsPal[index] : terrainPal[index];
-
-            int r5 = pal & 0x1F;
-            int g5 = (pal >> 5) & 0x1F;
-            int b5 = (pal >> 10) & 0x1F;
-
-            r5 = (r5 * tintR) / 255;
-            g5 = (g5 * tintG) / 255;
-            b5 = (b5 * tintB) / 255;
-
-            u16 color = RGB15(r5, g5, b5) | BIT(15);
-            fb[(slotY + dy) * 256 + (slotX + dx)] = color;
-        }
-    }
-}
+static void drawIconAt(int slotX, int slotY, BlockType type) { IconDraw::draw(s_fb, slotX, slotY, 24, type); }
 
 // Misma fuente numérica ya usada en HotbarIcons
 static const unsigned char digitFont[10][6] = {
@@ -107,7 +57,7 @@ static void drawDigit(u16* fb, int digit, int px, int py, u16 color) {
 static void drawCountAt(int slotX, int slotY, int count) {
     if (count <= 1) return;
 
-    u16* fb = (u16*)bgGetGfxPtr(InventoryScreen::getBgId());
+    u16* fb = s_fb;
     u16 white = RGB15(31, 31, 31) | BIT(15);
     u16 black = RGB15(0, 0, 0) | BIT(15);
 
@@ -136,7 +86,7 @@ static void drawCountAt(int slotX, int slotY, int count) {
 }
 
 static void drawSelectionBoxAt(int slotX, int slotY, u16 color) {
-    u16* fb = (u16*)bgGetGfxPtr(InventoryScreen::getBgId());
+    u16* fb = s_fb;
     const int PADDING = 2;
     const int THICKNESS = 5;
 
@@ -180,7 +130,7 @@ static void getSlotPosition(int slotIndex, int& outX, int& outY) {
 static void drawDurabilityBar(int slotX, int slotY, int size, int durability, int maxDurability) {
     if (durability >= maxDurability) return;
 
-    u16* fb = (u16*)bgGetGfxPtr(InventoryScreen::getBgId());
+    u16* fb = s_fb;
 
     float fraction = (float)durability / (float)maxDurability;
     if (fraction < 0.0f) fraction = 0.0f;
@@ -205,48 +155,100 @@ static void drawDurabilityBar(int slotX, int slotY, int size, int durability, in
     }
 }
 
-void InventoryScreen::show(const Inventory& inventory, int heldSlot, int swapSelectedSlot) {
-    BG_PALETTE_SUB[0] = 0;   // el menu de pausa (8 bits) deja su color 0 en la paleta: el fondo de la pantalla de 16 bits pasa a negro
-    if (bgId == -1) {
-        videoSetModeSub(MODE_5_2D | DISPLAY_BG3_ACTIVE);
-        vramSetBankC(VRAM_C_SUB_BG);
-        BG_PALETTE_SUB[0] = 0;   // fondo (backdrop) negro: mientras se escribe la imagen se ve negro, no el magenta del color 0 de otra paleta
-        bgId = bgInitSub(3, BgType_Bmp16, BgSize_B16_256x256, 0, 0);
-        GameplayHotbar::invalidate();
-        CraftingScreen::invalidate();
-    }
+// --- 1.1: what is on screen, for partial updates -----------------------------------------------------------------------------------
+namespace {
+    SlotPartial::State s_drawn[Inventory::SLOT_COUNT];
+    int s_drawnHeld = -1, s_drawnSwap = -1;
+    u32 s_gen = 0;
+    bool s_valid = false;
 
-    decompress((const void*)inventoryMenuBitmap, bgGetGfxPtr(bgId), LZ77Vram);
-
-    u16* pixels = (u16*)bgGetGfxPtr(bgId);
-    for (int i = 0; i < 256 * 192; i++) {
-        pixels[i] |= BIT(15);
-    }
-
-    for (int i = 0; i < Inventory::SLOT_COUNT; i++) {
+    SlotPartial::State invStateOf(const Inventory& inventory, int i) {
+        SlotPartial::State st = { 0, 0, 0 };
         if (!inventory.isSlotEmpty(i)) {
-            int sx, sy;
-            getSlotPosition(i, sx, sy);
-            drawIconAt(sx, sy, inventory.getSlotType(i));       // sin el 24
-            drawCountAt(sx, sy, inventory.getSlotCount(i));     // sin el 24
-
-            if (hasDurability(inventory.getSlotType(i))) {
-                drawDurabilityBar(sx, sy, 24, inventory.getSlotDurability(i), getToolMaxDurability(inventory.getSlotType(i)));
-            }
+            const BlockType t = inventory.getSlotType(i);
+            st.type = (unsigned char)t;
+            st.count = (unsigned char)inventory.getSlotCount(i);
+            st.dur = hasDurability(t) ? (unsigned short)inventory.getSlotDurability(i) : 0;
         }
+        return st;
     }
+}
 
-    u16 grayColor = RGB15(24, 24, 24) | BIT(15);
+static void drawInvSlot(const Inventory& inventory, int i) {
+    if (inventory.isSlotEmpty(i)) return;
+    int sx, sy;
+    getSlotPosition(i, sx, sy);
+    drawIconAt(sx, sy, inventory.getSlotType(i));
+    drawCountAt(sx, sy, inventory.getSlotCount(i));
+    if (hasDurability(inventory.getSlotType(i))) {
+        drawDurabilityBar(sx, sy, 24, inventory.getSlotDurability(i), getToolMaxDurability(inventory.getSlotType(i)));
+    }
+}
+
+static void drawInvBoxes(int heldSlot, int swapSelectedSlot) {
     int hx, hy;
     getSlotPosition(heldSlot, hx, hy);
-    drawSelectionBoxAt(hx, hy, grayColor);
-
+    drawSelectionBoxAt(hx, hy, RGB15(24, 24, 24) | BIT(15));   // gris: el slot de la mano
     if (swapSelectedSlot != -1) {
-        u16 whiteColor = RGB15(31, 31, 31) | BIT(15);
         int sx, sy;
         getSlotPosition(swapSelectedSlot, sx, sy);
-        drawSelectionBoxAt(sx, sy, whiteColor);
+        drawSelectionBoxAt(sx, sy, RGB15(31, 31, 31) | BIT(15));   // blanco: el elegido para intercambiar
     }
+}
+
+void InventoryScreen::show(const Inventory& inventory, int heldSlot, int swapSelectedSlot) {
+    // Partial update: the inventory is still on screen, so only the slots that changed (and the old/new boxes) are restored and redrawn
+    // straight in VRAM. A cursor move costs two slots instead of the whole screen.
+    if (s_valid && bgId >= 0 && ScreenImage::stillShown(ScreenImage::SUB, s_gen)) {
+        PROFSTEP("inventory update");
+        s_fb = (u16*)bgGetGfxPtr(bgId);
+        SlotPartial::Rect dirty[Inventory::SLOT_COUNT + 4];
+        int nd = 0;
+        bool mark[Inventory::SLOT_COUNT] = {};
+        for (int i = 0; i < Inventory::SLOT_COUNT; i++)
+            if (!SlotPartial::same(invStateOf(inventory, i), s_drawn[i])) mark[i] = true;
+        const int boxSlots[4] = { s_drawnHeld, heldSlot, s_drawnSwap, swapSelectedSlot };
+        if (heldSlot != s_drawnHeld || swapSelectedSlot != s_drawnSwap)
+            for (int k = 0; k < 4; k++) if (boxSlots[k] >= 0 && boxSlots[k] < Inventory::SLOT_COUNT) mark[boxSlots[k]] = true;
+        for (int i = 0; i < Inventory::SLOT_COUNT; i++) {
+            if (!mark[i]) continue;
+            int sx, sy;
+            getSlotPosition(i, sx, sy);
+            dirty[nd] = SlotPartial::around(sx, sy);
+            ScreenImage::restore16(ScreenImage::SUB, s_fb, dirty[nd].x0, dirty[nd].y0, dirty[nd].x1, dirty[nd].y1);
+            nd++;
+        }
+        if (nd == 0) return;
+        for (int i = 0; i < Inventory::SLOT_COUNT; i++) {
+            int sx, sy;
+            getSlotPosition(i, sx, sy);
+            if (SlotPartial::touchesAny(SlotPartial::around(sx, sy), dirty, nd)) drawInvSlot(inventory, i);
+            s_drawn[i] = invStateOf(inventory, i);
+        }
+        drawInvBoxes(heldSlot, swapSelectedSlot);
+        s_drawnHeld = heldSlot;
+        s_drawnSwap = swapSelectedSlot;
+        return;
+    }
+
+    PROFSTEP("inventory redraw");
+    // 1.1: inventoryMenu.png comes from NitroFS; the screen is composed in RAM and copied whole after a vblank (no flicker)
+    GameplayHotbar::invalidate();
+    CraftingScreen::invalidate();
+    ScreenImage::load(ScreenImage::SUB, "inventoryMenu");
+    s_fb = ScreenImage::compose16(ScreenImage::SUB);
+
+    for (int i = 0; i < Inventory::SLOT_COUNT; i++) {
+        drawInvSlot(inventory, i);
+        s_drawn[i] = invStateOf(inventory, i);
+    }
+    drawInvBoxes(heldSlot, swapSelectedSlot);
+    s_drawnHeld = heldSlot;
+    s_drawnSwap = swapSelectedSlot;
+
+    bgId = ScreenImage::presentSub16();
+    s_gen = ScreenImage::generation(ScreenImage::SUB);
+    s_valid = true;
 }
 
 int InventoryScreen::getTouchedSlot(int touchX, int touchY) {

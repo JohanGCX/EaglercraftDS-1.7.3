@@ -143,15 +143,28 @@ void Inventory::swapOrMerge(int slotA, int slotB) {
     bool aEmpty = slotEmpty[slotA];
     bool bEmpty = slotEmpty[slotB];
 
-    // Ranuras de armadura: solo aceptan la pieza que les toca (ContainerPlayer: SlotArmor)
-    if (slotA >= ARMOR_BASE && !bEmpty && !(isArmor(slotType[slotB]) && armorPiece(slotType[slotB]) == slotA - ARMOR_BASE)) return;
-    if (slotB >= ARMOR_BASE && !aEmpty && !(isArmor(slotType[slotA]) && armorPiece(slotType[slotA]) == slotB - ARMOR_BASE)) return;
+    // Ranuras de armadura: solo aceptan la pieza que les toca (ContainerPlayer: SlotArmor). 1.1: the helmet slot also takes a pumpkin
+    auto fits = [](BlockType t, int piece) { return (isArmor(t) && armorPiece(t) == piece) || (t == BlockType::PUMPKIN && piece == 0); };
+    if (slotA >= ARMOR_BASE && !bEmpty && !fits(slotType[slotB], slotA - ARMOR_BASE)) return;
+    if (slotB >= ARMOR_BASE && !aEmpty && !fits(slotType[slotA], slotB - ARMOR_BASE)) return;
+
+    // 1.1: SlotArmor.getSlotStackLimit() = 1. Into an armor slot (B) goes one item of a stack, and only if the slot is empty
+    if (slotB >= ARMOR_BASE && !aEmpty && slotCount[slotA] > 1) {
+        if (!bEmpty) return;
+        slotType[slotB] = slotType[slotA];
+        slotCount[slotB] = 1;
+        slotEmpty[slotB] = false;
+        slotDurability[slotB] = slotDurability[slotA];
+        slotCount[slotA]--;
+        return;
+    }
 
     // Las herramientas NUNCA se apilan/fusionan (isTool), incluso si
     // por casualidad son del mismo tipo — siempre deben intercambiarse
     bool eligibleForMerge = !aEmpty && !bEmpty &&
                              slotType[slotA] == slotType[slotB] &&
-                             !hasDurability(slotType[slotA]);
+                             !hasDurability(slotType[slotA]) &&
+                             slotB < ARMOR_BASE;   // 1.1: nothing stacks inside an armor slot
 
     if (eligibleForMerge) {
         int space = maxStackFor(slotType[slotB]) - slotCount[slotB];
@@ -166,6 +179,9 @@ void Inventory::swapOrMerge(int slotA, int slotB) {
             return;
         }
     }
+
+    // 1.1: a stack cannot be swapped into an armor slot (A) either (a pumpkin worn merges into a stack of pumpkins above, if it has room)
+    if (slotA >= ARMOR_BASE && !bEmpty && slotCount[slotB] > 1) return;
 
     BlockType tempType = slotType[slotA];
     int tempCount = slotCount[slotA];

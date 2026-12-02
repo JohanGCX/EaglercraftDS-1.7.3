@@ -41,6 +41,8 @@ public:
     // Agacharse: mas lento, no se cae de los bordes y los ojos bajan
     void setSneak(bool s) { sneaking = s; }
     bool isSneaking() const { return sneaking; }
+    void setAllowFlying(bool v) { allowFlying = v; if (!v) flying = false; }   // 1.1: Beta 1.8 flying (see allowFlying)
+    bool isFlying() const { return flying; }
     float getEyeDrop(float pt) const { return prevEyeDrop + (eyeDrop - prevEyeDrop) * pt; }   // cuanto bajan los ojos (bloques)
     bool wasInWater() const { return lastInWater; }   // Entity.handleWaterMovement del último tick
     bool wasInLava() const { return lastInLava; }     // Entity.handleLavaMovement del último tick
@@ -93,6 +95,12 @@ private:
     static constexpr float SNEAK_EYE_DROP = 0.2f;
     static constexpr float SNEAK_SPEED = 0.3f;   // MovementInput: la entrada se multiplica por 0,3 al agacharse
     float fallDistance = 0.0f;   // Entity.fallDistance: cuánto lleva cayendo
+    // 1.1: flying as in Beta 1.8 creative (PlayerCapabilities.allowFlying / isFlying), without the rest of creative mode. Allowed only while
+    // damage is off (debug screen, X); double-tap jump toggles it, jump goes up, sneak goes down, touching the ground stops it.
+    bool allowFlying = false;
+    bool flying = false;
+    int flyToggleTimer = 0;      // EntityPlayer.field_35216_aw: 7 ticks to press jump again
+    bool prevJumpHeld = false;
     float pendingFall = 0.0f;    // la caída que acaba de terminar, para que main la convierta en daño
     bool lastInWater = false;
     bool lastInLava = false;

@@ -24,6 +24,8 @@ namespace Maps {
 
     // Para dibujar el mapa de la mano: los 16384 bytes o nullptr; y la marca del jugador (posicion en pixeles desde el centro, true si cae dentro)
     const u8* pixels(int id);
+    unsigned version(int id);
+    int colorIndexOf(BlockType t);   // 1.1: Material.materialMapColor of a block (0 = seen through), for the minimap   // 1.1: changes whenever its pixels change (0 = not in memory)
     bool playerMarker(int id, float px, float pz, int dimension, float& mx, float& my);   // mx, my en pixeles (-64..64); my crece hacia el sur
 
     // Color RGB (0..255) de un byte de mapa; false si el pixel esta sin explorar

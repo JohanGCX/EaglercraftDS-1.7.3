@@ -11,17 +11,26 @@
 
 #define V(v) floattov16(v)
 
-static void texCoordCell(int col, int row, int corner) {
-    int u0 = col * 16;
-    int v0 = row * 16;
-    int u1 = u0 + 16;
-    int v1 = v0 + 16;
 
+// 1.1: like RenderBlocks.renderXxxFace, a box shows only the part of the texture that matches its size (a slab side shows the lower
+// half, a fence post a 4-texel strip); an axis that leaves 0..1 (the fence bars) uses the whole cell. A full cube gives texCoordCell.
+struct CellUV { int u0, u1, v0, v1; };
+static CellUV boxUV(int col, int row, float uLo, float uHi, float vLo, float vHi, bool vFromTop) {
+    float a0 = col * 16.0f, a1 = col * 16.0f + 16.0f, b0 = row * 16.0f, b1 = row * 16.0f + 16.0f;
+    if (uLo >= 0.0f && uHi <= 1.0f) { a0 = col * 16.0f + uLo * 16.0f; a1 = col * 16.0f + uHi * 16.0f; }
+    if (vLo >= 0.0f && vHi <= 1.0f) {
+        if (vFromTop) { b0 = row * 16.0f + 16.0f - vHi * 16.0f; b1 = row * 16.0f + 16.0f - vLo * 16.0f; }
+        else          { b0 = row * 16.0f + vLo * 16.0f;         b1 = row * 16.0f + vHi * 16.0f; }
+    }
+    CellUV c = { (int)(a0 * 16.0f) + TexUV::INSET, (int)(a1 * 16.0f) - TexUV::INSET, (int)(b0 * 16.0f) + TexUV::INSET, (int)(b1 * 16.0f) - TexUV::INSET };
+    return c;
+}
+static void texCorner(const CellUV& c, int corner) {
     switch (corner) {
-        case 0: GFX_TEX_COORD = TEXTURE_PACK(TexUV::lo(u0), TexUV::hi(v1)); break;
-        case 1: GFX_TEX_COORD = TEXTURE_PACK(TexUV::hi(u1), TexUV::hi(v1)); break;
-        case 2: GFX_TEX_COORD = TEXTURE_PACK(TexUV::hi(u1), TexUV::lo(v0)); break;
-        case 3: GFX_TEX_COORD = TEXTURE_PACK(TexUV::lo(u0), TexUV::lo(v0)); break;
+        case 0: GFX_TEX_COORD = TEXTURE_PACK(c.u0, c.v1); break;
+        case 1: GFX_TEX_COORD = TEXTURE_PACK(c.u1, c.v1); break;
+        case 2: GFX_TEX_COORD = TEXTURE_PACK(c.u1, c.v0); break;
+        case 3: GFX_TEX_COORD = TEXTURE_PACK(c.u0, c.v0); break;
     }
 }
 
@@ -272,7 +281,8 @@ void DroppedItem::draw(float playerX, float playerY, float playerZ, float player
             // Losas, escaleras y valla: varias cajas dentro de la celda (la escalera de mano es plana y no llega aqui)
             float shape[9][6] = { { 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f } };
             int shapeCount = 1;
-            if (isStructureBlock(type) && type != BlockType::LADDER) shapeCount = Partial::shapeBoxes(type, type == BlockType::FENCE ? 12 : 0, shape);
+            if (type == BlockType::FENCE) shapeCount = Partial::inventoryFenceBoxes(shape);   // 1.1: two posts and two bars (renderBlockOnInventory)
+            else if (isStructureBlock(type) && type != BlockType::LADDER) shapeCount = Partial::shapeBoxes(type, 0, shape);
             for (int sb = 0; sb < shapeCount; sb++) {
             glPushMatrix();
             if (isStructureBlock(type)) {
@@ -283,39 +293,44 @@ void DroppedItem::draw(float playerX, float playerY, float playerZ, float player
                 glScalef(bsx, bsy, bsz);
             }
 
+            const float* bx = shape[sb];
+            const CellUV uvZ = boxUV(side.col, side.row, bx[0], bx[3], bx[1], bx[4], true);         // caras +Z y -Z
+            const CellUV uvX = boxUV(side.col, side.row, bx[2], bx[5], bx[1], bx[4], true);         // caras -X y +X
+            const CellUV uvT = boxUV(top.col, top.row, bx[0], bx[3], bx[2], bx[5], false);          // arriba
+            const CellUV uvB = boxUV(bottom.col, bottom.row, bx[0], bx[3], bx[2], bx[5], false);    // abajo
             glBegin(GL_QUADS);
                 glColor3b(sideR, sideG, sideB);
-                texCoordCell(side.col, side.row, 0); glVertex3v16(V(-s), V(-s), V( s));
-                texCoordCell(side.col, side.row, 1); glVertex3v16(V( s), V(-s), V( s));
-                texCoordCell(side.col, side.row, 2); glVertex3v16(V( s), V( s), V( s));
-                texCoordCell(side.col, side.row, 3); glVertex3v16(V(-s), V( s), V( s));
+                texCorner(uvZ, 0); glVertex3v16(V(-s), V(-s), V( s));
+                texCorner(uvZ, 1); glVertex3v16(V( s), V(-s), V( s));
+                texCorner(uvZ, 2); glVertex3v16(V( s), V( s), V( s));
+                texCorner(uvZ, 3); glVertex3v16(V(-s), V( s), V( s));
 
-                texCoordCell(side.col, side.row, 0); glVertex3v16(V( s), V(-s), V(-s));
-                texCoordCell(side.col, side.row, 1); glVertex3v16(V(-s), V(-s), V(-s));
-                texCoordCell(side.col, side.row, 2); glVertex3v16(V(-s), V( s), V(-s));
-                texCoordCell(side.col, side.row, 3); glVertex3v16(V( s), V( s), V(-s));
+                texCorner(uvZ, 0); glVertex3v16(V( s), V(-s), V(-s));
+                texCorner(uvZ, 1); glVertex3v16(V(-s), V(-s), V(-s));
+                texCorner(uvZ, 2); glVertex3v16(V(-s), V( s), V(-s));
+                texCorner(uvZ, 3); glVertex3v16(V( s), V( s), V(-s));
 
-                texCoordCell(side.col, side.row, 0); glVertex3v16(V(-s), V(-s), V(-s));
-                texCoordCell(side.col, side.row, 1); glVertex3v16(V(-s), V(-s), V( s));
-                texCoordCell(side.col, side.row, 2); glVertex3v16(V(-s), V( s), V( s));
-                texCoordCell(side.col, side.row, 3); glVertex3v16(V(-s), V( s), V(-s));
+                texCorner(uvX, 0); glVertex3v16(V(-s), V(-s), V(-s));
+                texCorner(uvX, 1); glVertex3v16(V(-s), V(-s), V( s));
+                texCorner(uvX, 2); glVertex3v16(V(-s), V( s), V( s));
+                texCorner(uvX, 3); glVertex3v16(V(-s), V( s), V(-s));
 
-                texCoordCell(side.col, side.row, 0); glVertex3v16(V( s), V(-s), V( s));
-                texCoordCell(side.col, side.row, 1); glVertex3v16(V( s), V(-s), V(-s));
-                texCoordCell(side.col, side.row, 2); glVertex3v16(V( s), V( s), V(-s));
-                texCoordCell(side.col, side.row, 3); glVertex3v16(V( s), V( s), V( s));
+                texCorner(uvX, 0); glVertex3v16(V( s), V(-s), V( s));
+                texCorner(uvX, 1); glVertex3v16(V( s), V(-s), V(-s));
+                texCorner(uvX, 2); glVertex3v16(V( s), V( s), V(-s));
+                texCorner(uvX, 3); glVertex3v16(V( s), V( s), V( s));
 
                 glColor3b(tintR, tintG, tintB);
-                texCoordCell(top.col, top.row, 0); glVertex3v16(V(-s), V( s), V( s));
-                texCoordCell(top.col, top.row, 1); glVertex3v16(V( s), V( s), V( s));
-                texCoordCell(top.col, top.row, 2); glVertex3v16(V( s), V( s), V(-s));
-                texCoordCell(top.col, top.row, 3); glVertex3v16(V(-s), V( s), V(-s));
+                texCorner(uvT, 0); glVertex3v16(V(-s), V( s), V( s));
+                texCorner(uvT, 1); glVertex3v16(V( s), V( s), V( s));
+                texCorner(uvT, 2); glVertex3v16(V( s), V( s), V(-s));
+                texCorner(uvT, 3); glVertex3v16(V(-s), V( s), V(-s));
 
                 glColor3b(sideR, sideG, sideB);
-                texCoordCell(bottom.col, bottom.row, 0); glVertex3v16(V(-s), V(-s), V(-s));
-                texCoordCell(bottom.col, bottom.row, 1); glVertex3v16(V( s), V(-s), V(-s));
-                texCoordCell(bottom.col, bottom.row, 2); glVertex3v16(V( s), V(-s), V( s));
-                texCoordCell(bottom.col, bottom.row, 3); glVertex3v16(V(-s), V(-s), V( s));
+                texCorner(uvB, 0); glVertex3v16(V(-s), V(-s), V(-s));
+                texCorner(uvB, 1); glVertex3v16(V( s), V(-s), V(-s));
+                texCorner(uvB, 2); glVertex3v16(V( s), V(-s), V( s));
+                texCorner(uvB, 3); glVertex3v16(V(-s), V(-s), V( s));
             glEnd();
             glPopMatrix(1);
             }                  // cierra el for de cajas
@@ -332,10 +347,11 @@ bool DroppedItem::canBePickedUp(float playerX, float playerFeetY, float playerZ)
     if (pickingUp) return false;
     if (ageTicks < pickupDelayTicks) return false; // antes: PICKUP_DELAY_TICKS fijo
 
-    float dx = playerX - x;
-    float dz = playerZ - z;
-    float horizDistSq = dx * dx + dz * dz;
-    if (horizDistSq > (PICKUP_RADIUS_H * PICKUP_RADIUS_H)) return false;
+    // 1.1: EntityPlayer.onLivingUpdate collects the items whose box touches the player box grown 1 block sideways (boundingBox.expand(1, 0, 1)):
+    // a square of 0.3 + 1.0 + 0.125 (item half width) around the player, not a circle
+    const float dx = playerX - x, dz = playerZ - z;
+    const float reach = 0.3f + 1.0f + 0.125f;
+    if (dx > reach || dx < -reach || dz > reach || dz < -reach) return false;
 
     float playerHeadY = playerFeetY + PLAYER_HEIGHT;
     if (y < playerFeetY - 0.2f || y > playerHeadY + 0.2f) return false;

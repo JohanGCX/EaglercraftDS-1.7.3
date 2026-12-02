@@ -121,6 +121,24 @@ inline void raw(int gx, int gz, float& outT, float& outH) {
 }
 
 // BiomeGenBase.getBiomeFromLookup (tabla de 64 x 64) + getBiome
+// 1.1: raw() at the lattice points, cached. Lattice points are multiples of 4 and every chunk shares most of its 16 points with its
+// neighbours, so a steady stream of new chunks needs ~4 new points per chunk instead of 16 (each point is 10 simplex evaluations in
+// software float). raw() is a pure function of the point and the seed, so the values are exactly the same. 16 x 16 points = 4 KB.
+struct RawCacheEntry { int gx, gz; float t, h; };
+inline RawCacheEntry* rawCache() { static RawCacheEntry c[16 * 16]; return c; }
+inline uint32_t& rawCacheSeed() { static uint32_t s = 0xFFFFFFFFu; return s; }
+inline void rawCached(int gx, int gz, float& outT, float& outH) {
+    RawCacheEntry* c = rawCache();
+    if (rawCacheSeed() != state().seed) {
+        for (int i = 0; i < 16 * 16; i++) { c[i].gx = 0x7FFFFFFF; c[i].gz = 0; }
+        rawCacheSeed() = state().seed;
+    }
+    RawCacheEntry& e = c[(((gx >> 2) & 15) << 4) | ((gz >> 2) & 15)];
+    if (e.gx != gx || e.gz != gz) { raw(gx, gz, e.t, e.h); e.gx = gx; e.gz = gz; }
+    outT = e.t;
+    outH = e.h;
+}
+
 inline BiomeType biomeFor(float t, float h) {
     int ti = (int)(t * 63.0f), hi = (int)(h * 63.0f);
     float a = (float)ti / 63.0f;
@@ -145,14 +163,14 @@ struct Lattice {
         z0 = chunkOriginZ - 4;
         for (int i = 0; i < 4; i++)
             for (int j = 0; j < 4; j++)
-                raw(x0 + i * 4, z0 + j * 4, t[i][j], h[i][j]);
+                rawCached(x0 + i * 4, z0 + j * 4, t[i][j], h[i][j]);
     }
 
     // La misma malla, de a una fila (4 puntos, unos 2,5 ms) por llamada: así la primera columna de cada chunk no carga con los 10 ms de las 16 mediciones
     void fillRow(int chunkOriginX, int chunkOriginZ, int i) {
         x0 = chunkOriginX - 4;
         z0 = chunkOriginZ - 4;
-        for (int j = 0; j < 4; j++) raw(x0 + i * 4, z0 + j * 4, t[i][j], h[i][j]);
+        for (int j = 0; j < 4; j++) rawCached(x0 + i * 4, z0 + j * 4, t[i][j], h[i][j]);
     }
 
     // válido para columnas de [chunkOriginX - 1, chunkOriginX + 8]

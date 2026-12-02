@@ -4,6 +4,7 @@
 #include "BlockType.h"
 #include "PerlinNoise.h"
 #include "Noise.h"
+#include "FastDiv.h"
 #include "Lakes.h"   // JRandom (java.util.Random)
 
 // =====================================================================
@@ -138,6 +139,16 @@ struct Glow {
     void set(int x, int y, int z) { cell[x - (ox - 7)][y - (oy - 11)][z - (oz - 7)] = true; }
 };
 
+// java.util.Random.nextInt(12) with the modulo as a multiply (FastDiv): the software divide was a third of the cluster's time
+inline int nextInt12(Lakes::JRandom& r) {
+    int bits, val;
+    do {
+        bits = r.next(31);
+        val = (int)umodc<12>((u32)bits);
+    } while ((int32_t)((uint32_t)bits - (uint32_t)val + 11u) < 0);
+    return val;
+}
+
 template <class T>
 bool glowCluster(T& t, Lakes::JRandom& rng, int ox, int oy, int oz, Glow& g) {
     g.ox = ox; g.oy = oy; g.oz = oz;
@@ -154,7 +165,7 @@ bool glowCluster(T& t, Lakes::JRandom& rng, int ox, int oy, int oz, Glow& g) {
     for (int n = 0; n < 1500; n++) {
         int a = rng.nextInt(8), b = rng.nextInt(8);
         int x = ox + a - b;
-        int y = oy - rng.nextInt(12);
+        int y = oy - nextInt12(rng);
         int c = rng.nextInt(8), d = rng.nextInt(8);
         int z = oz + c - d;
         signed char& known = airCache[x - (ox - 7)][y - (oy - 11)][z - (oz - 7)];

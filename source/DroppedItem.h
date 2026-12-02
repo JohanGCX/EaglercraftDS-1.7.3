@@ -13,6 +13,7 @@ public:
 
     int getDurability() const { return durability; }
     int getCount() const { return count; }
+    void setPickupDelay(int ticks) { pickupDelayTicks = ticks; }   // EntityItem.delayBeforeCanPickup when the source is not the default (1.1)
     void update(const ChunkManager& chunkManager);
     void draw(float playerX, float playerY, float playerZ, float playerYaw, float partialTick) const;
 

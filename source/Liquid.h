@@ -45,9 +45,13 @@ bool isHell();
 inline int tickRateOf(BlockType t) { return t == BlockType::FIRE ? 40 : ((t == BlockType::SAND || t == BlockType::GRAVEL) ? 3 : (isWaterBlock(t) ? 5 : 30)); }
 
 // BlockFluid.getPercentAir
+// 1.1: the eight possible values, divided once (the same float division, so bit-identical); the liquid meshing calls this 16 times per cell
 inline float percentAir(int meta) {
-    if (meta >= 8) meta = 0;
-    return (float)(meta + 1) / 9.0f;
+    static float tab[8];
+    static bool ready = false;
+    if (!ready) { for (int i = 0; i < 8; i++) tab[i] = (float)(i + 1) / 9.0f; ready = true; }
+    if (meta >= 8 || meta < 0) meta = 0;
+    return tab[meta];
 }
 
 template <class W>

@@ -1,3 +1,4 @@
+#include "ScreenImage.h"
 #include "TexturePack.h"
 #include "PackImage.h"
 #include "Texture.h"
@@ -13,6 +14,7 @@
 #include "pig.h"
 #include "cow.h"
 #include "chicken.h"
+#include "saddle.h"
 #include "sheep.h"
 #include "zombie.h"
 #include "skeleton.h"
@@ -44,20 +46,25 @@ namespace {
     const char* const MARK_PATH = "/mcdsefiles/cache/converting";           // existe mientras se convierte: si al arrancar sigue ahi, se corto
     const char* const DEFAULT_PATH = "/mcdsefiles/cache/default.bin";
 
-    const u32 CACHE_VERSION = 3;   // subirlo si cambia la conversion: los caches viejos se rehacen solos (2: mapas de color; 3: mobs, vehiculos, cartel, iconos)
+    const u32 CACHE_VERSION = 5;   // subirlo si cambia la conversion: los caches viejos se rehacen solos (2: mapas de color; 3: mobs, vehiculos, cartel, iconos; 4: armaduras)
     const u32 MAX_PNG = 2u * 1024 * 1024;
 
     // Archivos de un pack de la Beta 1.7.3 que se usan (rutas exactas dentro del zip o de la carpeta)
     enum {
         F_PACKTXT, F_GRASS, F_FOLIAGE, F_TERRAIN, F_ITEMS, F_ICONS, F_SIGN, F_CART, F_BOAT, F_PIG, F_COW, F_CHICKEN, F_SHEEP, F_SHEEPFUR,
         F_ZOMBIE, F_SKELETON, F_SPIDER, F_SPIDEREYES, F_CREEPER, F_PIGZOMBIE, F_GHAST, F_GHASTFIRE, F_SLIME, F_SQUID, F_WOLF, F_WOLFANGRY,
-        F_WOLFTAME, F_COUNT
+        F_WOLFTAME, F_ARMOR_CLOTH1, F_ARMOR_CLOTH2, F_ARMOR_IRON1, F_ARMOR_IRON2, F_ARMOR_DIAMOND1, F_ARMOR_DIAMOND2, F_ARMOR_GOLD1, F_ARMOR_GOLD2,
+        F_SADDLE,    // 1.1: mob/saddle.png
+        F_PACKPNG,   // 1.1: the thumbnail on the texture pack list (not part of the cache signature: sourceSig stops before it)
+        F_COUNT
     };
     const char* const FILES[F_COUNT] = {
         "pack.txt", "misc/grasscolor.png", "misc/foliagecolor.png", "terrain.png", "gui/items.png", "gui/icons.png", "item/sign.png",
         "item/cart.png", "item/boat.png", "mob/pig.png", "mob/cow.png", "mob/chicken.png", "mob/sheep.png", "mob/sheep_fur.png",
         "mob/zombie.png", "mob/skeleton.png", "mob/spider.png", "mob/spider_eyes.png", "mob/creeper.png", "mob/pigzombie.png",
-        "mob/ghast.png", "mob/ghast_fire.png", "mob/slime.png", "mob/squid.png", "mob/wolf.png", "mob/wolf_angry.png", "mob/wolf_tame.png"
+        "mob/ghast.png", "mob/ghast_fire.png", "mob/slime.png", "mob/squid.png", "mob/wolf.png", "mob/wolf_angry.png", "mob/wolf_tame.png",
+        "armor/cloth_1.png", "armor/cloth_2.png", "armor/iron_1.png", "armor/iron_2.png", "armor/diamond_1.png", "armor/diamond_2.png",
+        "armor/gold_1.png", "armor/gold_2.png", "mob/saddle.png", "pack.png"
     };
 
     // Cada textura del juego que un pack puede reemplazar. w x h = el bitmap de grit; el PNG del pack se lee a decW x decH (un pack de mas
@@ -76,6 +83,12 @@ namespace {
         SLOT(F_SPIDEREYES, spidereyes, 64, 32), SLOT(F_CREEPER, creeper, 64, 32), SLOT(F_PIGZOMBIE, pigzombie, 64, 32),
         SLOT(F_GHAST, ghast, 64, 32), SLOT(F_GHASTFIRE, ghastfire, 64, 32), SLOT(F_SLIME, slime, 64, 32), SLOT(F_SQUID, squid, 64, 32),
         SLOT(F_WOLF, wolf, 64, 32), SLOT(F_WOLFANGRY, wolfangry, 64, 32), SLOT(F_WOLFTAME, wolftame, 64, 32),
+        SLOT(F_SADDLE, saddle, 64, 32),   // 1.1
+        // 1.1: armor (Texture::armorBitmap / armorPal, filled from NitroFS at boot): leather (cloth), iron, diamond, gold; _1 and _2
+        #define ARMOR_SLOT(f, m, l) { f, -1, Texture::armorBitmap[m][l], 64 * 32, Texture::armorPal[m][l], 512, 64, 32, 64, 32 }
+        ARMOR_SLOT(F_ARMOR_CLOTH1, 0, 0), ARMOR_SLOT(F_ARMOR_CLOTH2, 0, 1), ARMOR_SLOT(F_ARMOR_IRON1, 1, 0), ARMOR_SLOT(F_ARMOR_IRON2, 1, 1),
+        ARMOR_SLOT(F_ARMOR_DIAMOND1, 2, 0), ARMOR_SLOT(F_ARMOR_DIAMOND2, 2, 1), ARMOR_SLOT(F_ARMOR_GOLD1, 3, 0), ARMOR_SLOT(F_ARMOR_GOLD2, 3, 1),
+        #undef ARMOR_SLOT
     };
     #undef SLOT
     const int SLOT_COUNT = (int)(sizeof(SLOTS) / sizeof(SLOTS[0]));
@@ -266,15 +279,20 @@ namespace {
     }
 
     // Valida el pack (pack.txt, terrain.png y gui/items.png) y saca el titulo (primera linea de pack.txt)
-    bool validate(const char* name, char* title, int cap) {
+    bool validate(const char* name, char* title, int cap, char* desc = nullptr, int dcap = 0) {
         Source s;
         if (!openSource(name, s)) return false;
         bool ok = has(s, F_PACKTXT) && has(s, F_TERRAIN) && has(s, F_ITEMS);
         if (ok && title) {
             title[0] = 0;
+            if (desc) desc[0] = 0;
             u32 n;
             u8* txt = readFile(s, F_PACKTXT, 16384, n);
-            if (txt) { PackImage::firstLine(txt, n, title, cap); free(txt); }
+            if (txt) {
+                PackImage::firstLine(txt, n, title, cap);
+                if (desc) PackImage::secondLine(txt, n, desc, dcap);   // 1.1: TexturePackCustom.secondDescriptionLine
+                free(txt);
+            }
             if (!title[0]) { strncpy(title, name, (size_t)cap - 1); title[cap - 1] = 0; }
         }
         closeSource(s);
@@ -289,7 +307,7 @@ namespace {
         snprintf(p, sizeof(p), "%s/%s", PACKS_DIR, name);
         if (stat(p, &st) != 0) return;
         if (!S_ISDIR(st.st_mode)) { a = (u32)st.st_size; b = (u32)st.st_mtime; return; }
-        for (int i = 0; i < F_COUNT; i++) {
+        for (int i = 0; i < F_PACKPNG; i++) {
             snprintf(p, sizeof(p), "%s/%s/%s", PACKS_DIR, name, FILES[i]);
             if (stat(p, &st) == 0) { a = a * 31u + (u32)st.st_size; b = b * 2654435761u + (u32)st.st_mtime; }
         }
@@ -363,6 +381,7 @@ const char* TexturePack::activeName() { return s_active; }
 const char* TexturePack::lastError() { return s_err; }
 
 bool TexturePack::apply(const char* name) {
+    ScreenImage::cacheClear();   // 1.1: the conversion needs all the free heap it can get
     s_err = "";
     if (!name || !name[0]) {
         if (!restoreDefault()) { s_err = "default.bin is missing: restart the game"; return false; }
@@ -414,10 +433,11 @@ int TexturePack::scan(Entry* out, int max) {
     struct dirent* e;
     while (n < max && (e = readdir(d)) != nullptr) {
         if (e->d_name[0] == '.' || strlen(e->d_name) >= sizeof(out[n].name)) continue;
-        char title[sizeof(out[n].title)];
-        if (!validate(e->d_name, title, (int)sizeof(title))) continue;   // sin pack.txt, terrain.png o gui/items.png: no aparece
+        char title[sizeof(out[n].title)], desc[sizeof(out[n].desc)];
+        if (!validate(e->d_name, title, (int)sizeof(title), desc, (int)sizeof(desc))) continue;   // sin pack.txt, terrain.png o gui/items.png: no aparece
         strcpy(out[n].name, e->d_name);
         strcpy(out[n].title, title);
+        strcpy(out[n].desc, desc);
         out[n].zip = endsWithZip(e->d_name);
         n++;
     }
@@ -425,6 +445,19 @@ int TexturePack::scan(Entry* out, int max) {
     for (int i = 1; i < n; i++)   // por nombre
         for (int j = i; j > 0 && strcasecmp(out[j - 1].name, out[j].name) > 0; j--) { Entry t = out[j]; out[j] = out[j - 1]; out[j - 1] = t; }
     return n;
+}
+
+bool TexturePack::loadIcon(const char* name, unsigned short* out32x32) {
+    Source s;
+    if (!openSource(name, s)) return false;
+    bool ok = false;
+    if (has(s, F_PACKPNG)) {
+        u32 len;
+        u8* png = readFile(s, F_PACKPNG, 256 * 1024, len);
+        if (png) { ok = PackImage::decodePng(png, len, out32x32, 32, 32); free(png); }
+    }
+    closeSource(s);
+    return ok;
 }
 
 void TexturePack::boot() {

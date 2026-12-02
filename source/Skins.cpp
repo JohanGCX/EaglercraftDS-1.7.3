@@ -1,3 +1,4 @@
+#include "ScreenImage.h"
 #include "Skins.h"
 #include "PackImage.h"
 #include "Texture.h"
@@ -175,6 +176,7 @@ const char* Skins::activeName() { return s_active; }
 const char* Skins::lastError() { return s_err; }
 
 bool Skins::apply(const char* name) {
+    ScreenImage::cacheClear();   // 1.1: the conversion needs all the free heap it can get
     s_err = "";
     if (!name || !name[0]) {
         if (!restoreDefault()) { s_err = "default.bin is missing: restart the game"; return false; }
@@ -233,6 +235,7 @@ int Skins::scan(TexturePack::Entry* out, int max) {
         if (l > (int)sizeof(out[n].title) - 1) l = (int)sizeof(out[n].title) - 1;
         memcpy(out[n].title, e->d_name, (size_t)l);
         out[n].title[l] = 0;
+        out[n].desc[0] = 0;
         out[n].zip = false;
         n++;
     }

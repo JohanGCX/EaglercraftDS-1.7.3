@@ -1,6 +1,7 @@
 #include "PartialBlocks.h"
 #include <stdlib.h>
 #include "HostileManager.h"
+#include "ExplosionDamage.h"
 #include "Particles.h"
 #include "Sound.h"
 #include "HostileAI.h"
@@ -118,16 +119,8 @@ namespace {
         bool canSeeSky(int i, int j, int k) const { return rawSky(i, j, k) >= 14; }
         bool isDay() const { return !s_nether && cm.getSkylightSubtract() < 4; }
         // World.rayTraceBlocks == null: se muestrea el segmento de a 0,25
-        bool lineClear(double x0, double y0, double z0, double x1, double y1, double z1) const {
-            const double dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
-            const double len = sqrt(dx * dx + dy * dy + dz * dz);
-            int steps = (int)ceil(len / 0.25);
-            if (steps < 2) return true;
-            for (int n = 1; n < steps; n++) {
-                const double t = (double)n / (double)steps;
-                if (isMaterialSolid(type((int)floor(x0 + dx * t), AnimalAI::cellY(y0 + dy * t), (int)floor(z0 + dz * t)))) return false;
-            }
-            return true;
+        bool lineClear(double x0, double y0, double z0, double x1, double y1, double z1) const {   // 1.1: the fixed-point ray (ExplosionDamage.h)
+            return ExplosionDamage::lineClear(*this, x0, y0, z0, x1, y1, z1);
         }
     };
 

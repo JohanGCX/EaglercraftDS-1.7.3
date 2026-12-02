@@ -30,6 +30,7 @@ public:
     void setMetaQuiet(int xi, int yi, int zi, int meta);   // solo cambia la metadata (marca de hoja, etapa del retoño): no reconstruye geometria
 
     bool isSolidAt(float x, float y, float z) const;
+    bool isSolidCell(int xi, int yi, int zi, float worldX, float worldY, float worldZ) const;   // 1.1: isSolidAt with the cell already known (Player collision)
     MC_HOT bool worldToGrid(float worldX, float worldY, float worldZ,
                       int& outXi, int& outYi, int& outZi) const;
     float gridToWorldX(int xi) const;
@@ -42,12 +43,22 @@ public:
     void placeBlockAt(int xi, int yi, int zi, BlockFace face, const class ChunkManager* manager);
 
     bool isGenerationComplete() const;
+    int progress256() const;   // 1.1: 0..256, how far its generation (or its load from the SD) is, for the loading screen bar
 
     bool saveToFile(const char* path) const;
+    // 1.1: the same file written in SAVE_PIECES pieces of 2 KB (one per frame, see ChunkManager::stepPendingSave). Same layout as saveToFile.
+    static const int SAVE_PIECES = 6;
+    bool writeSavePiece(void* file, int piece) const;
+    // 1.1: loadFromFile in pieces (ChunkManager::stepLoad, one per frame): LOAD_PIECES reads of 4 KB, then finishLoad (same checks and
+    // result as loadFromFile; metaOk = false when the metadata tail was missing, as in old files)
+    static const int LOAD_PIECES = 3;
+    bool readLoadPiece(void* file, int piece);
+    bool finishLoad(const char* path, bool metaOk);
     bool loadFromFile(const char* path);   // lee el archivo (etapa 1); el chunk queda "cargando" hasta que continueLoad() devuelva true
     bool continueLoad();                   // etapa 2, repartida en cuadros: clima, bioma y colores, ocupacion. true = el chunk quedo completo
 
     int getHighestSolidY(int xi, int zi) const;
+    int columnTop(int xi, int zi) const { return columnMaxY[xi][zi]; }   // 1.1: highest drawn block of the column (-1 = none yet), for the minimap
     // Inline: it is called from many .cpp files, and a real function call cost more than the lookup itself.
     // One unsigned compare per axis covers both the negative and the too-big case.
     BlockType getBlockType(int xi, int yi, int zi) const {
@@ -103,10 +114,29 @@ public:
     int getSkyBottom(int xi, int zi) const { return skyBottom[xi][zi]; }
     bool isSkyBaseReady() const { return skyBaseReady; }
     static void beginRebuildFrame();
+    // 1.1: first display lists built outside the drawing too (ChunkManager::update, iterations that neither draw nor tick): a finished
+    // chunk used to wait for the 4 ms per drawn frame of the rebuild budget before it could be seen
+    static void beginRebuildWindow(u32 ticks);
+    bool wantsFirstBuild() const {
+        return inWindow && displayListDirty && generationComplete && !cacheRecalcPending && !initialSkyLightPending && !displayListEverBuilt &&
+               !farInSmartMode;   // 1.1: drawn as far terrain on purpose (smart render): no block lists
+    }
+    bool isFarInSmart() const { return farInSmartMode; }
+    void prebuildDisplayList(const class ChunkManager* manager) { continueDisplayListRebuild(manager, nullptr); }
+    // 1.1: chunks closer than this (blocks, to the nearest edge) are drawn with full blocks, farther ones as flat LOD tops. Adapted every
+    // drawn frame by adaptDetail (render option max / intelligent).
+    static void adaptDetail(int gpuPolys, int gpuVerts, u32 frameTicks, bool intelligent);
+    static float detailDistance();
+    static void drawStats(int& fallbackMax, int& allocFails, int& fallbackMs10);   // 1.1: spikes.txt status line (see Chunk.cpp), resets them
+    static void setLodSkySubtract(int v);   // 1.1: far terrain lighting
+    static void resetGenStats();     // 1.1: debug screen, structure generation split (printStructLine)
+    static void printStructLine();
+    static void structText(char* buf, int size);
     void scheduleFullRefresh();
     static void beginHeavyFrame();
     static void setBudgetPercent(int percent);   // escala los presupuestos de tiempo de este cuadro (Governor): 100 = normales
     static bool heavyBudgetLeft();
+    static bool heavyBudgetBoosted();   // 1.1: this frame has more than the normal heavy budget (an iteration that neither draws nor ticks)
     void freeDisplayLists();
     void setInWindow(bool v) {
         if (v == inWindow) return;
@@ -172,15 +202,32 @@ private:
         BandFlags() { for (int i = 0; i < DL_BAND_COUNT; i++) v[i] = 1; }
     } bandDirty;
     bool displayListDirty = true;
+    bool farInSmartMode = false;   // 1.1: last draw: smart render and beyond the detail distance + 4 (Chunk::draw), block lists freed
     // Lista de dibujo del camino LOD (la capa superior de todo el chunk, una sola llamada en vez de 64 quads por cuadro con aritmetica de punto flotante por software)
     u32* dlLod = nullptr;
     int dlLodVerts = 0;
     bool lodDirty = true;
+    u8 lodWallsBuilt = 0;     // 1.1: Options::lodWalls the LOD list was built with (a change rebuilds it)
     bool lodCoarse = false;   // con que detalle se armo (2 x 2 columnas por quad cuando esta lejos)
     bool buildLodList(bool coarse);
     void freeLodList();
     bool displayListDirtyDuringRebuild = false;
     bool displayListEverBuilt = false;
+    u32 createdTicks = 0;   // 1.1: Prof::now() when the object was created (generation statistics)
+public:
+    // 1.1: cave culling (the idea of Minecraft's chunk visibility graph). The chunk is split in 8 sections of 16 layers; for each section
+    // secConn[s][f] = the faces (0 -y, 1 +y, 2 -z, 3 +z, 4 -x, 5 +x) that an air path inside the section links to face f (cells that are
+    // not solid for face culling: air, water, glass, plants...). ChunkManager::drawAll walks from the camera's section through linked faces
+    // only; sections it never reaches (closed caves, dungeons, lava lakes underground) are not drawn at all.
+    static constexpr int SECTIONS = WorldConfig::SIZE_Y / 16;
+    const u8* sectionConn(int s) const;   // all faces linked while not computed (safe default)
+    void setVisibleSections(u8 mask) { visibleSections = mask; }
+private:
+    u8 secConn[SECTIONS][6] = {};
+    u8 secValid = 0;           // bit s: secConn[s] is up to date
+    u8 visibleSections = 0xFF; // set by drawAll for this frame
+    void computeSection(int s);
+    void continueSectionVis();
     u8 lightData[WorldConfig::SIZE_X][WorldConfig::SIZE_Y][WorldConfig::SIZE_Z] = {};
 
     void continueDisplayListRebuild(const class ChunkManager* manager, int* rebuildBandBudget);

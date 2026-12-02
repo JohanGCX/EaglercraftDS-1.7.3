@@ -2,6 +2,10 @@
 #define ANIMALAI_H
 
 #include <math.h>
+#include "MobProf.h"
+#include "MobMath.h"
+#include "MobCull.h"
+#include <nds/arm9/math.h>   // 1.1: sqrt64 (hardware square root) for the A*
 #include "BlockType.h"
 #include "AnimalData.h"
 #include <stdlib.h>
@@ -78,12 +82,32 @@ namespace AnimalAI {
     }
 
     // Entity.handleWaterMovement: la caja sin 0,4 arriba ni abajo y sin 0,001 a los lados
-    template <class W> inline bool inWater(const Animal& s, W& w) {
+    template <class W> inline bool inWaterScan(const Animal& s, W& w) {
         return anyIn(w, { s.x - (s.width * 0.5) + 0.001, s.y + 0.4 + 0.001, s.z - (s.width * 0.5) + 0.001, s.x + (s.width * 0.5) - 0.001, s.y + s.height - 0.4 - 0.001, s.z + (s.width * 0.5) - 0.001 }, 1);
     }
     // Entity.handleLavaMovement: la caja sin 0,1 a los lados y sin 0,4 arriba ni abajo
-    template <class W> inline bool inLava(const Animal& s, W& w) {
+    template <class W> inline bool inLavaScan(const Animal& s, W& w) {
         return anyIn(w, { s.x - (s.width * 0.5) + 0.1, s.y + 0.4, s.z - (s.width * 0.5) + 0.1, s.x + (s.width * 0.5) - 0.1, s.y + s.height - 0.4, s.z + (s.width * 0.5) - 0.1 }, 2);
+    }
+    // 1.1: a tick asks the same question up to four times at the same position (handleWaterMovement, the AI's jump, the lava damage and
+    // moveEntityWithHeading). The last answer is kept per mob, tick and position; anything else scans again.
+    struct EnvMemo { const void* who; unsigned tick; double x, y, z; signed char water, lava; };
+    inline EnvMemo& envMemo() { static EnvMemo m = { nullptr, 0, 0.0, 0.0, 0.0, -1, -1 }; return m; }
+    inline EnvMemo& envFor(const Animal& s) {
+        EnvMemo& m = envMemo();
+        const unsigned t = MobCull::tickCounter();
+        if (m.who != &s || m.tick != t || m.x != s.x || m.y != s.y || m.z != s.z) { m.who = &s; m.tick = t; m.x = s.x; m.y = s.y; m.z = s.z; m.water = m.lava = -1; }
+        return m;
+    }
+    template <class W> inline bool inWater(const Animal& s, W& w) {
+        EnvMemo& m = envFor(s);
+        if (m.water < 0) m.water = inWaterScan(s, w) ? 1 : 0;
+        return m.water != 0;
+    }
+    template <class W> inline bool inLava(const Animal& s, W& w) {
+        EnvMemo& m = envFor(s);
+        if (m.lava < 0) m.lava = inLavaScan(s, w) ? 1 : 0;
+        return m.lava != 0;
     }
     template <class W> inline bool headInWater(const Animal& s, W& w) {
         return isWaterBlock(w.type((int)floor(s.x), cellY(s.y + (s.height * 0.85)), (int)floor(s.z)));
@@ -97,10 +121,22 @@ namespace AnimalAI {
         return false;
     }
     // Entity.isEntityInsideOpaqueBlock: 8 puntos alrededor de la cabeza
+    // 1.1: the 8 points fall in the cells of 2 x, 2 y and 2 z values: 6 soft-double floors instead of 24, each different cell looked at once
     template <class W> inline bool insideOpaque(const Animal& s, W& w) {
-        for (int n = 0; n < 8; n++) {
-            const double dx = (((n >> 0) % 2) - 0.5) * s.width * 0.9, dy = (((n >> 1) % 2) - 0.5) * 0.1, dz = (((n >> 2) % 2) - 0.5) * s.width * 0.9;
-            if (isNormalCube(w.type((int)floor(s.x + dx), cellY(s.y + (s.height * 0.85) + dy), (int)floor(s.z + dz)))) return true;
+        const double hx = (0 - 0.5) * s.width * 0.9, hy = (0 - 0.5) * 0.1, ex = (1 - 0.5) * s.width * 0.9, ey = (1 - 0.5) * 0.1;
+        const double head = s.y + (s.height * 0.85);
+        const int xs[2] = { (int)floor(s.x + hx), (int)floor(s.x + ex) };
+        const int ys[2] = { cellY(head + hy), cellY(head + ey) };
+        const int zs[2] = { (int)floor(s.z + hx), (int)floor(s.z + ex) };
+        for (int a = 0; a < 2; a++) {
+            if (a == 1 && xs[1] == xs[0]) break;
+            for (int b = 0; b < 2; b++) {
+                if (b == 1 && ys[1] == ys[0]) break;
+                for (int c = 0; c < 2; c++) {
+                    if (c == 1 && zs[1] == zs[0]) break;
+                    if (isNormalCube(w.type(xs[a], ys[b], zs[c]))) return true;
+                }
+            }
         }
         return false;
     }
@@ -108,6 +144,7 @@ namespace AnimalAI {
     // ---- Entity.moveEntity (sin escalón: en este mundo de cubos enteros no cambia nada). Devuelve la caída que se acaba de terminar (0 si no) ----
     template <class W>
     float moveEntity(Animal& s, double dx, double dy, double dz, W& w) {
+        MobProf::Scope prof(MobProf::c().move, MobProf::c().moveN);
         if (s.isInWeb) { s.isInWeb = false; dx *= 0.25; dy *= 0.05; dz *= 0.25; s.motionX = s.motionY = s.motionZ = 0.0; }   // Entity.moveEntity con isInWeb
         Box e = bodyBox(s);
         const double odx = dx, ody = dy, odz = dz;
@@ -115,14 +152,31 @@ namespace AnimalAI {
         const int j0 = cellY(fmin(e.y0, e.y0 + dy)), j1 = cellY(fmax(e.y1, e.y1 + dy));
         const int k0 = (int)floor(fmin(e.z0, e.z0 + dz)), k1 = (int)floor(fmax(e.z1, e.z1 + dz));
 
-        for (int i = i0; i <= i1; i++) for (int j = j0; j <= j1; j++) for (int k = k0; k <= k1; k++)
-            if (blocking(w, i, j, k)) dy = calcY(cellBox(i, j, k), e, dy);
+        // 1.1: the swept cells are looked up once (World.getCollidingBoundingBoxes collects them once too) instead of once per axis; up to
+        // 64 cells (every mob but the ghast), the rest as before
+        bool solid[64];
+        const bool cached = (i1 - i0 + 1) * (j1 - j0 + 1) * (k1 - k0 + 1) <= 64;
+        if (cached) {
+            int b = 0;
+            for (int i = i0; i <= i1; i++) for (int j = j0; j <= j1; j++) for (int k = k0; k <= k1; k++) solid[b++] = blocking(w, i, j, k);
+        }
+        {
+            int b = 0;
+            for (int i = i0; i <= i1; i++) for (int j = j0; j <= j1; j++) for (int k = k0; k <= k1; k++, b++)
+                if (cached ? solid[b] : blocking(w, i, j, k)) dy = calcY(cellBox(i, j, k), e, dy);
+        }
         e.y0 += dy; e.y1 += dy;
-        for (int i = i0; i <= i1; i++) for (int j = j0; j <= j1; j++) for (int k = k0; k <= k1; k++)
-            if (blocking(w, i, j, k)) dx = calcX(cellBox(i, j, k), e, dx);
+        {
+            int b = 0;
+            for (int i = i0; i <= i1; i++) for (int j = j0; j <= j1; j++) for (int k = k0; k <= k1; k++, b++)
+                if (cached ? solid[b] : blocking(w, i, j, k)) dx = calcX(cellBox(i, j, k), e, dx);
+        }
         e.x0 += dx; e.x1 += dx;
-        for (int i = i0; i <= i1; i++) for (int j = j0; j <= j1; j++) for (int k = k0; k <= k1; k++)
-            if (blocking(w, i, j, k)) dz = calcZ(cellBox(i, j, k), e, dz);
+        {
+            int b = 0;
+            for (int i = i0; i <= i1; i++) for (int j = j0; j <= j1; j++) for (int k = k0; k <= k1; k++, b++)
+                if (cached ? solid[b] : blocking(w, i, j, k)) dz = calcZ(cellBox(i, j, k), e, dz);
+        }
         e.z0 += dz; e.z1 += dz;
 
         s.x = (e.x0 + e.x1) * 0.5; s.y = e.y0; s.z = (e.z0 + e.z1) * 0.5;
@@ -160,7 +214,7 @@ namespace AnimalAI {
         if (newHit && hasAttacker) {
             double dx = ax - s.x, dz = az - s.z;
             if (dx * dx + dz * dz < 1.0e-4) { dx = 0.01; dz = 0.0; }
-            s.hs.attackedAtYaw = (float)(atan2(dz, dx) * 180.0 / PI_D) - s.yaw;
+            s.hs.attackedAtYaw = (float)(MobMath::atan2Deg(dz, dx)) - s.yaw;
             knockBack(s, dx, dz);
         }
         if (s.hs.health <= 0) s.diedPending = true;
@@ -177,8 +231,8 @@ namespace AnimalAI {
     inline void faceEntity(Animal& s, const PlayerPos& p, float yawStep, float pitchStep) {
         const double dx = p.x - s.x, dz = p.z - s.z, dy = p.y - (s.y + (s.height * 0.85));
         const double h = sqrt(dx * dx + dz * dz);
-        const float targetYaw = (float)(atan2(dz, dx) * 180.0 / PI_D) - 90.0f;
-        const float targetPitch = (float)(-(atan2(dy, h) * 180.0 / PI_D));
+        const float targetYaw = (float)(MobMath::atan2Deg(dz, dx)) - 90.0f;
+        const float targetPitch = (float)(-(MobMath::atan2Deg(dy, h)));
         s.pitch = updateRotation(s.pitch, targetPitch, pitchStep);
         s.yaw = updateRotation(s.yaw, targetYaw, yawStep);
     }
@@ -236,9 +290,12 @@ namespace AnimalAI {
         }
         return -1;
     }
-    inline float pointDist(const PNode& a, const PNode& b) {   // PathPoint.distanceTo
-        const float dx = (float)(b.x - a.x), dy = (float)(b.y - a.y), dz = (float)(b.z - a.z);
-        return sqrtf(dx * dx + dy * dy + dz * dz);
+    // PathPoint.distanceTo. 1.1: the cells are integers, so the square root goes to the DS's hardware unit (sqrt of d^2 * 2^24 = d in 20.12)
+    // instead of the soft-float sqrtf: the A* calls it about 14 times per expanded node. Precision 1/4096 of a block.
+    inline float pointDist(const PNode& a, const PNode& b) {
+        const int dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+        const unsigned d2 = (unsigned)(dx * dx + dy * dy + dz * dz);
+        return (float)sqrt64((long long)d2 << 24) * (1.0f / 4096.0f);
     }
 
     // Path: montículo binario por distanceToTarget
@@ -351,6 +408,14 @@ namespace AnimalAI {
     // Si el destino no se alcanza, el camino llega al punto explorado más cercano; devuelve false si ni eso (el original devuelve null).
     template <class W>
     bool findPath(Animal& s, W& w, int tx, int ty, int tz, float maxDist) {
+        {   // 1.1: one A* per 20 Hz tick for all the mobs of this kind of AI (one search costs 3-8 ms on the DS). A mob that is turned down
+            // keeps no path and asks again on the next tick, as it does when a search fails.
+            static unsigned s_pathTick = 0xFFFFFFFFu;
+            const unsigned t = MobCull::tickCounter();
+            if (s_pathTick == t) return false;
+            s_pathTick = t;
+        }
+        MobProf::Scope prof(MobProf::c().path, MobProf::c().pathN);
         PathWork& pw = pathWork();
         pw.nodeCount = 0; pw.heapCount = 0;
         memset(pw.table, 0, sizeof(pw.table));
@@ -434,7 +499,7 @@ namespace AnimalAI {
             if (have) {
                 const double dx = nx - s.x, dz = nz - s.z;
                 const double dy = (double)(ny - ((int)floor(s.y) + 1));                    // celda de los pies: floor(minY + 0,5) del original
-                float diff = (float)wrap180(atan2(dz, dx) * 180.0 / PI_D - 90.0 - (double)s.yaw);
+                float diff = (float)wrap180(MobMath::atan2Deg(dz, dx) - 90.0 - (double)s.yaw);
                 if (diff > 30.0f) diff = 30.0f;
                 if (diff < -30.0f) diff = -30.0f;
                 s.moveForward = MOVE_SPEED;
@@ -472,7 +537,7 @@ namespace AnimalAI {
             if (d < 1.0f) d = 1.0f;
             d = friction / d;
             strafe *= d; forward *= d;
-            const float sn = (float)sin((double)s.yaw * PI_D / 180.0), cs = (float)cos((double)s.yaw * PI_D / 180.0);
+            const float sn = MobMath::sinDeg(s.yaw), cs = MobMath::cosDeg(s.yaw);
             s.motionX += (double)(strafe * cs - forward * sn);
             s.motionZ += (double)(forward * cs + strafe * sn);
         }
@@ -510,7 +575,7 @@ namespace AnimalAI {
         // field_705_Q / 704_R / 703_S: cuánto y a qué fase se mueven las patas
         s.prevLimbSwingAmount = s.limbSwingAmount;
         const double vx = s.x - s.prevX, vz = s.z - s.prevZ;
-        float v = (float)(sqrt(vx * vx + vz * vz) * 4.0);
+        float v = sqrtf((float)(vx * vx + vz * vz)) * 4.0f;
         if (v > 1.0f) v = 1.0f;
         s.limbSwingAmount += (v - s.limbSwingAmount) * 0.4f;
         s.limbSwing += s.limbSwingAmount;
@@ -574,9 +639,9 @@ namespace AnimalAI {
 
         // EntityLiving.onUpdate: hacia dónde mira el cuerpo
         const double vx = s.x - s.prevX, vz = s.z - s.prevZ;
-        const float moved = (float)sqrt(vx * vx + vz * vz);
+        const float moved = sqrtf((float)(vx * vx + vz * vz));
         float target = s.bodyYaw;
-        if (moved > 0.05f) target = (float)(atan2(vz, vx) * 180.0 / PI_D) - 90.0f;
+        if (moved > 0.05f) target = (float)(MobMath::atan2Deg(vz, vx)) - 90.0f;
         float d1 = (float)wrap180((double)target - (double)s.bodyYaw);
         s.bodyYaw += d1 * 0.3f;
         float d2 = (float)wrap180((double)s.yaw - (double)s.bodyYaw);

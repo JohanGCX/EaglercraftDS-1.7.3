@@ -36,7 +36,7 @@ namespace Partial {
         if (isSlabBlock(t)) {
             b[4] = 0.5f;
         } else if (t == BlockType::FENCE) {
-            fenceBox(meta, b);
+            (void)meta;   // 1.1: BlockFence (Beta 1.7.3) has no setBlockBoundsBasedOnState: it is selected as a whole cube
         } else if (t == BlockType::LADDER) {   // BlockLadder.setBlockBoundsBasedOnState: 2/16 pegado a la pared (meta 2 = +Z, 3 = -Z, 4 = +X, 5 = -X)
             const float w = 2.0f / 16.0f;
             switch (meta) {
@@ -46,6 +46,20 @@ namespace Partial {
                 default: b[3] = w; break;
             }
         }
+    }
+
+    // RenderBlocks.renderBlockOnInventory, render type 11: the fence in the hand / on the ground / dropped is two posts (4/16 wide, full height)
+    // and two bars (2/16 wide) that stick out 2/16 on both sides
+    inline int inventoryFenceBoxes(float out[][6]) {
+        const float p = 2.0f / 16.0f, q = 1.0f / 16.0f;
+        const float boxes[4][6] = {
+            { 0.5f - p, 0.0f,            0.0f,         0.5f + p, 1.0f,            p * 2.0f },
+            { 0.5f - p, 0.0f,            1.0f - p * 2, 0.5f + p, 1.0f,            1.0f },
+            { 0.5f - q, 1.0f - q * 3.0f, -q * 2.0f,    0.5f + q, 1.0f - q,        1.0f + q * 2.0f },
+            { 0.5f - q, 0.5f - q * 3.0f, -q * 2.0f,    0.5f + q, 0.5f - q,        1.0f + q * 2.0f },
+        };
+        for (int b = 0; b < 4; b++) for (int k = 0; k < 6; k++) out[b][k] = boxes[b][k];
+        return 4;
     }
 
     // Cajas con las que se DIBUJA y se choca (hasta 9). Devuelve cuantas. Escalera: la mitad de abajo y el escalon (BlockStairs.getCollidingBoundingBoxes)
@@ -147,7 +161,9 @@ namespace Partial {
     inline int collisionBoxes(BlockType t, int meta, float out[][6]) {
         if (isStairsBlock(t)) return shapeBoxes(t, meta, out);
         collisionBounds(t, meta, out[0]);
-        if (t == BlockType::FENCE) out[0][4] = 1.5f;
+        if (t == BlockType::FENCE) {   // BlockFence.getCollisionBoundingBoxFromPool: the whole cell, 1.5 high (1.1: before, only the post and bars)
+            out[0][0] = 0.0f; out[0][1] = 0.0f; out[0][2] = 0.0f; out[0][3] = 1.0f; out[0][4] = 1.5f; out[0][5] = 1.0f;
+        }
         return 1;
     }
 

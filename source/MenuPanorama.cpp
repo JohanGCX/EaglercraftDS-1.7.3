@@ -1,7 +1,7 @@
 #include "MenuPanorama.h"
 #include <nds.h>
 #include <math.h>
-#include "panorama.h"   // grit: panoramaBitmap, panoramaPal (256 x 128, 8 bits)
+#include "ScreenImage.h"   // 1.1: panorama.png (256 x 128, 8 bits) comes from NitroFS, read into the 2D back buffer only to upload it
 
 static int s_tex = -1;
 
@@ -12,15 +12,21 @@ static const int CELL_Y[6] = { 0,  0,   0,   0, 64, 64 };
 bool MenuPanorama::load() {
     if (s_tex >= 0) return true;
 
+    u8* texels = (u8*)ScreenImage::backBuffer();   // 96 KB scratch: no 2D screen is being composed while the title starts
+    static u16 pal[256];
+    if (ScreenImage::readRaw("panorama", texels, 256 * 128, pal) != 256 * 128) return false;
+    DC_FlushRange(texels, 256 * 128);
+    DC_FlushRange(pal, sizeof(pal));
+
     int id = 0;
     glGenTextures(1, &id);
     glBindTexture(0, id);
-    int ok = glTexImage2D(0, 0, GL_RGB256, TEXTURE_SIZE_256, TEXTURE_SIZE_128, 0, TEXGEN_TEXCOORD, (u8*)panoramaBitmap);
+    int ok = glTexImage2D(0, 0, GL_RGB256, TEXTURE_SIZE_256, TEXTURE_SIZE_128, 0, TEXGEN_TEXCOORD, texels);
     if (!ok) {              // sin VRAM libre para 32 KB
         glDeleteTextures(1, &id);
         return false;
     }
-    glColorTableEXT(0, 0, 256, 0, 0, (u16*)panoramaPal);
+    glColorTableEXT(0, 0, 256, 0, 0, pal);
     s_tex = id;
     return true;
 }

@@ -1,6 +1,8 @@
 #ifndef TEXTURE_H
 #define TEXTURE_H
 
+#include <nds/ndstypes.h>
+
 // Los cuadros: la textura va reducida a 128 x 128 (16 KB). Si la VRAM no alcanza, activar la linea de abajo: 64 x 64 (4 KB, mas borrosa).
 // #define PAINTING_TEX_64
 #ifdef PAINTING_TEX_64
@@ -35,6 +37,7 @@ public:
     static int cowTextureID;
     static int pigTextureID;
     static int chickenTextureID;
+    static int saddleTextureID;   // 1.1: mob/saddle.png (RenderPig's saddle pass); 0 = no VRAM: the saddle is drawn in flat colours
     static int zombieTextureID;
     static int skeletonTextureID;
     static int spiderTextureID;
@@ -51,6 +54,18 @@ public:
     static int skySunTextureID;    // sol y luna de la Beta (32 x 32, 16 colores)
     static int skyMoonTextureID;
     static bool loadSkyTextures();
+    static void vramStats(int& freeKB, int& largestKB);
+    // 1.1: armor textures (armor/cloth|iron|diamond|gold_1|2.png of the Beta, 64 x 32, 256 colours, index 0 transparent) from NitroFS
+    // (graphics/nitro/armor_*). [material: 0 leather, 1 iron, 2 diamond, 3 gold][layer: 0 = _1 (helmet, chest, boots), 1 = _2 (leggings)].
+    // 0 = not loaded (no VRAM or no file): SteveModel then draws the old flat-colour armor.
+    static int armorTextureID[4][2];
+    static bool loadArmorTextures();   // uploads armorBitmap/armorPal to the VRAM (missing pieces keep id 0)
+    // The armor texels live in RAM (20 KB) so texture packs can replace them like every other entity texture (TexturePack SLOTS).
+    // initArmorData fills them from NitroFS once at boot, before TexturePack::boot; armorReady says which ones were read.
+    static u8 armorBitmap[4][2][64 * 32];
+    static u16 armorPal[4][2][256];
+    static bool armorReady[4][2];
+    static void initArmorData();   // debug screen: free texture VRAM (banks mapped as texture) and the largest free block
     static int paintingTextureID;
     static int signTextureID;      // sign.png: tablero y poste del cartel
     static int signFontTextureID;  // atlas de letras (4 x 6) armado al arrancar desde MenuFont

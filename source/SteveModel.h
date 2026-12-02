@@ -7,6 +7,7 @@
 // Modelo del jugador en tercera persona (ModelBiped + RenderPlayer de Beta 1.7.3) con la textura char.png.
 // Solo hay vista trasera, asi que no se envia la cara frontal de cada pieza (nunca se ve): 30 poligonos en vez de 36.
 namespace SteveModel {
+    static const signed char PUMPKIN_HEAD = 4;   // 1.1: armor[0] value for a pumpkin worn on the head (RenderPlayer.renderSpecials)
     void init();                      // arma la geometria, una vez
     void reset(float yaw);            // al entrar a un mundo o reaparecer
 

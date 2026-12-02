@@ -1,5 +1,8 @@
 #include "Player.h"
+#include "Options.h"
 #include "ChunkManager.h"
+#include "Chunk.h"
+#include "WorldConfig.h"
 #include <math.h>
 
 Player::Player() {
@@ -89,26 +92,54 @@ bool Player::tryStepUp(const ChunkManager& chunkManager, float dx, float dz) {
     return false;
 }
 
-bool Player::collidesAt(const ChunkManager& chunkManager, float testX, float testY, float testZ) const {
-    // Muestreamos 4 alturas repartidas entre los pies y la cabeza,
-    // separadas por menos de 1 unidad — así ningún bloque de tamaño
-    // normal (1 unidad) puede "colarse" sin tocar ningún punto
-    const int SAMPLES = 4;
+// 1.1: the player's box against the blocks, sampled at the 4 corners and 4 heights (feet to head, less than 1 block apart). The 4 corner
+// columns (chunk and cell) are found once per position instead of once per sample: the vertical move tests every 0,02 with the same
+// x and z, and each soft-float isSolidAt cost ~20 us (a jump or a fall took 5-10 ms of the 20 Hz tick). Same cells and same result.
+namespace {
+struct PlayerCols {
+    const Chunk* c[4];
+    int xi[4], zi[4];
+    float px[4], pz[4];
+    bool blocked;   // a corner in a missing or unfinished chunk: everything collides, as isSolidAt
+};
 
+void setupCols(const ChunkManager& cm, float testX, float testZ, float halfWidth, PlayerCols& pc) {
+    pc.blocked = false;
+    int k = 0;
     for (int cx = -1; cx <= 1; cx += 2) {
-        for (int cz = -1; cz <= 1; cz += 2) {
-            float px = testX + cx * halfWidth;
-            float pz = testZ + cz * halfWidth;
+        for (int cz = -1; cz <= 1; cz += 2, k++) {
+            const float px = testX + cx * halfWidth;
+            const float pz = testZ + cz * halfWidth;
+            pc.px[k] = px; pc.pz[k] = pz;
+            const Chunk* c = cm.getChunkAt(px, pz);
+            if (!c || !c->isGenerationComplete()) { pc.blocked = true; pc.c[k] = nullptr; continue; }
+            int xi, yi, zi;
+            if (!c->worldToGrid(px, 0.0f, pz, xi, yi, zi)) { pc.c[k] = nullptr; continue; }   // outside the chunk: never solid, as isSolidAt
+            pc.c[k] = c; pc.xi[k] = xi; pc.zi[k] = zi;
+        }
+    }
+}
 
-            for (int s = 0; s < SAMPLES; s++) {
-                float t = (float)s / (float)(SAMPLES - 1); // 0.0 a 1.0
-                float sampleY = (testY - eyeToFeet) + t * (eyeToFeet + eyeToHead);
-
-                if (chunkManager.isSolidAt(px, sampleY, pz)) return true;
-            }
+bool colsHit(const PlayerCols& pc, float testY, float eyeToFeet, float eyeToHead) {
+    if (pc.blocked) return true;
+    const int SAMPLES = 4;
+    for (int s = 0; s < SAMPLES; s++) {
+        const float t = (float)s / (float)(SAMPLES - 1); // 0.0 a 1.0
+        const float sampleY = (testY - eyeToFeet) + t * (eyeToFeet + eyeToHead);
+        const int yi = (int)(sampleY + 1.0f + 0.5f);   // Chunk::worldToGrid
+        if (yi < 0 || yi >= WorldConfig::SIZE_Y) continue;
+        for (int k = 0; k < 4; k++) {
+            if (pc.c[k] && pc.c[k]->isSolidCell(pc.xi[k], yi, pc.zi[k], pc.px[k], sampleY, pc.pz[k])) return true;
         }
     }
     return false;
+}
+}
+
+bool Player::collidesAt(const ChunkManager& chunkManager, float testX, float testY, float testZ) const {
+    PlayerCols pc;
+    setupCols(chunkManager, testX, testZ, halfWidth, pc);
+    return colsHit(pc, testY, eyeToFeet, eyeToHead);
 }
 
 void Player::handleInput(u32 keysHeld, const ChunkManager& chunkManager) {
@@ -135,6 +166,25 @@ void Player::physicsTick(u32 keysHeld, const ChunkManager& chunkManager, bool au
     lastInLava = inLava;
     if (inWater) fallDistance = 0.0f;   // Entity.handleWaterMovement
     if (inLava) fallDistance *= 0.5f;   // Entity.setOnFireFromLava
+
+    // 1.1: Beta 1.8 EntityPlayerSP.onLivingUpdate: with allowFlying, pressing jump twice within 7 ticks toggles flying; while flying,
+    // jump adds 0,15 and sneak subtracts 0,15 to motionY (EntityPlayer.onLivingUpdate counts the timer down in the same tick)
+    {
+        const bool jumpHeld = (keysHeld & KEY_A) != 0;
+        if (!allowFlying) flying = false;
+        if (allowFlying && !prevJumpHeld && jumpHeld) {
+            if (flyToggleTimer == 0) flyToggleTimer = 7;
+            else { flying = !flying; flyToggleTimer = 0; }
+        }
+        prevJumpHeld = jumpHeld;
+        if (flying) {
+            if (sneaking) velocityY -= 0.15f;
+            if (jumpHeld) velocityY += 0.15f;
+            fallDistance = 0.0f;   // EntityPlayer.fall does nothing with allowFlying
+        }
+        if (flyToggleTimer > 0) flyToggleTimer--;
+    }
+    const float flyMotionY = velocityY;   // EntityPlayer.moveEntityWithHeading keeps motionY to set it to motionY * 0,6 after the move
 
     if (inWater || inLava) {
         if (keysHeld & KEY_A) {
@@ -179,6 +229,7 @@ void Player::physicsTick(u32 keysHeld, const ChunkManager& chunkManager, bool au
     if (sneaking) { strafeIn *= SNEAK_SPEED; forwardIn *= SNEAK_SPEED; }
 
     float accel = onGround ? GROUND_ACCELERATION * (0.16277136f / (groundFriction * groundFriction * groundFriction)) : AIR_ACCELERATION;
+    if (!onGround && flying) accel = 0.05f;   // 1.1: EntityPlayer.moveEntityWithHeading: jumpMovementFactor 0,05 while flying
     if (inWater || inLava) accel = LIQUID_ACCELERATION;
 
     float inputMag = sqrtf(strafeIn * strafeIn + forwardIn * forwardIn);
@@ -192,7 +243,7 @@ void Player::physicsTick(u32 keysHeld, const ChunkManager& chunkManager, bool au
     }
 
     float speed = sqrtf(velocityX * velocityX + velocityZ * velocityZ);
-    if (speed > MAX_SPEED) {
+    if (speed > MAX_SPEED && !flying) {   // (the original has no such cap; flying reaches ~0,55 per tick)
         float scale = MAX_SPEED / speed;
         velocityX *= scale;
         velocityZ *= scale;
@@ -314,12 +365,14 @@ void Player::physicsTick(u32 keysHeld, const ChunkManager& chunkManager, bool au
     float testY = y;
     float remaining = fabsf(velocityY);
     bool collided = false;
+    PlayerCols cols;   // x and z do not change during the vertical move
+    setupCols(chunkManager, x, z, halfWidth, cols);
 
     while (remaining > 0.0f) {
         float stepAmount = (remaining < STEP) ? remaining : STEP;
         float nextY = testY + direction * stepAmount;
 
-        if (collidesAt(chunkManager, x, nextY, z)) {
+        if (colsHit(cols, nextY, eyeToFeet, eyeToHead)) {
             collided = true;
             break;
         }
@@ -373,6 +426,12 @@ void Player::physicsTick(u32 keysHeld, const ChunkManager& chunkManager, bool au
 
     // EntityLiving.moveEntityWithHeading: nadando contra el borde de un bloque, si la caja subida unos 0,6 queda sin
     // choques y sin líquido, el jugador sale impulsado hacia arriba (motionY = 0.3). Así se sube a un escalón desde el agua.
+    if (flying) {
+        velocityY = flyMotionY * 0.6f;   // no gravity while flying (motionY = saved * 0,6)
+        if (onGround) flying = false;    // EntityPlayerSP: landing stops flying
+        fallDistance = 0.0f;
+    }
+
     if ((inWater || inLava) && collidedH) {
         const float drag = inWater ? WATER_DRAG : LAVA_DRAG;
         float dy = velocityY + 0.6f - (y - yBefore);
@@ -411,8 +470,9 @@ void Player::handleTouch(bool touching, int touchX, int touchY) {
             int dx = touchX - prevTouchX;
             int dy = touchY - prevTouchY;
 
-            yaw -= dx * TOUCH_SENSITIVITY;
-            pitch -= dy * TOUCH_SENSITIVITY;
+            const float sens = TOUCH_SENSITIVITY * (float)Options::get().lookSensitivity * 0.1f;   // 1.1: options -> look sensitivity (100 % = 1.0.2)
+            yaw -= dx * sens;
+            pitch -= dy * sens;
 
             if (yaw >= 360.0f) yaw -= 360.0f;
             if (yaw < 0.0f) yaw += 360.0f;
@@ -451,10 +511,11 @@ void Player::handleButtonLook(bool lookLeft, bool lookRight, bool lookUp, bool l
         if (buttonLookSpeedV < 0.0f) buttonLookSpeedV = 0.0f;
     }
 
-    if (lookLeft)  yaw += buttonLookSpeedH;
-    if (lookRight) yaw -= buttonLookSpeedH;
-    if (lookUp)    pitch += buttonLookSpeedV;
-    if (lookDown)  pitch -= buttonLookSpeedV;
+    const float sens = (float)Options::get().lookSensitivity * 0.1f;   // 1.1: the same look sensitivity as the touch zone (100 % = 1.0.2)
+    if (lookLeft)  yaw += buttonLookSpeedH * sens;
+    if (lookRight) yaw -= buttonLookSpeedH * sens;
+    if (lookUp)    pitch += buttonLookSpeedV * sens;
+    if (lookDown)  pitch -= buttonLookSpeedV * sens;
 
     if (yaw >= 360.0f) yaw -= 360.0f;
     if (yaw < 0.0f) yaw += 360.0f;

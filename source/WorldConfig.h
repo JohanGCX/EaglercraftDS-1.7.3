@@ -20,9 +20,12 @@ namespace WorldConfig {
     // Modo de chunks (Options): el ChunkManager lo fija al crearse con setChunkMode().
     //   0 = fast: ventana de 3 x 3 (como antes), 1 columna por cuadro
     //   1 = ds:   ventana de 5 x 5, hasta 3 columnas por cuadro
-    //   2 = dsi:  ventana de 7 x 7, hasta 4 columnas por cuadro con el mismo presupuesto de tiempo que ds (solo si el aparato es una DSi)
+    //   2 = dsi:  1.1: round window of radius 5 (97 chunks, about 3 MB), up to 4 columns per frame with the ds time budget (DSi only:
+    //             16 MB of RAM). Before 1.1 it was 7 x 7 without the corners.
     // Cada chunk cuesta unos 31 KB de RAM fijos mas sus listas de dibujo.
-    constexpr int MAX_VIEW_RADIUS = 3;
+    constexpr int MAX_VIEW_RADIUS = 5;
+    // 1.1: radius of the chunk window of each mode
+    inline int radiusForMode(int mode) { return mode == 0 ? 1 : (mode == 1 ? 2 : 5); }
 
     inline int& viewRadiusRef() { static int r = 2; return r; }
     inline int& genColsRef()    { static int c = 3; return c; }
@@ -36,9 +39,10 @@ namespace WorldConfig {
     inline float renderDistance() { return 8.0f * (float)viewRadiusRef() + 1.0f; }
 
     // Terrain generator version of the world being played. It is stored in meta.dat (WorldMetadata::terrainGen), so a world keeps the
-    // terrain it was created with: 0 = original generator (every world made before this field existed), 1 = normalized relief (no plateaus).
+    // terrain it was created with: 0 = original generator (every world made before this field existed), 1 = normalized relief (no plateaus),
+    // 2 = (1.1) the generator-1 terrain, caves, ores and lakes computed in integers / fixed point (no software float; ~3x faster to generate).
     // Changing what a generator version produces would leave seams between saved and newly generated chunks: add a new version instead.
-    constexpr int CURRENT_TERRAIN_GEN = 1;
+    constexpr int CURRENT_TERRAIN_GEN = 2;
     inline int& terrainGenRef() { static int g = 0; return g; }
     inline int terrainGen()     { return terrainGenRef(); }
     inline void setTerrainGen(int g) { terrainGenRef() = g; }

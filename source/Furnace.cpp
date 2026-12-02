@@ -47,6 +47,19 @@ FurnaceData* Furnace::findOrCreate(int gx, int gy, int gz) {
             return &d;
         }
     }
+    // 1.1: table full. An entry with its 3 slots empty that is not burning holds nothing (the same as no entry): reuse it. Before, once
+    // 32 furnaces had been opened (or broken in ways that do not free their entry), new furnaces silently did not open their screen.
+    for (int i = 0; i < MAX_FURNACES; i++) {
+        FurnaceData& d = s_furnaces[i];
+        if (d.burnTime > 0 || d.cookTime > 0) continue;
+        bool empty = true;
+        for (int k = 0; k < 3 && empty; k++) if (!d.slot[k].empty && d.slot[k].count > 0) empty = false;
+        if (!empty) continue;
+        clearEntry(d);
+        d.used = true;
+        d.gx = gx; d.gy = gy; d.gz = gz;
+        return &d;
+    }
     return nullptr;
 }
 

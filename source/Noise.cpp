@@ -55,3 +55,17 @@ float Noise::biomeNoise2D(float x, float z) {
     // terreno, aunque usen la misma función/semilla internamente
     return valueNoise2D(x + 10000.0f, z + 10000.0f);
 }
+// ---- 1.1, terrain generator 2 ----
+int Noise::biomeNoiseQ12(int gx, int gz) {
+    // position (g * 0.015 + 10000) in Q12: 0.015 * 2^32 in a 64-bit product, then the +10000 offset of biomeNoise2D
+    const int xq = (int)(((long long)gx * 64424509LL) >> 20) + (10000 << 12);
+    const int zq = (int)(((long long)gz * 64424509LL) >> 20) + (10000 << 12);
+    const int x0 = xq >> 12, z0 = zq >> 12;
+    const int tx = xq & 4095, tz = zq & 4095;
+    const int v00 = (hash2D(x0, z0, 0) & 0x7fffffff) >> 19, v10 = (hash2D(x0 + 1, z0, 0) & 0x7fffffff) >> 19;
+    const int v01 = (hash2D(x0, z0 + 1, 0) & 0x7fffffff) >> 19, v11 = (hash2D(x0 + 1, z0 + 1, 0) & 0x7fffffff) >> 19;
+    const int sx = (((tx * tx) >> 12) * (3 * 4096 - 2 * tx)) >> 12;   // smoothstep, Q12
+    const int sz = (((tz * tz) >> 12) * (3 * 4096 - 2 * tz)) >> 12;
+    const int ix0 = v00 + (((v10 - v00) * sx) >> 12), ix1 = v01 + (((v11 - v01) * sx) >> 12);
+    return ix0 + (((ix1 - ix0) * sz) >> 12);
+}

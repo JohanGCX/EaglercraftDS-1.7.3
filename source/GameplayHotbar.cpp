@@ -1,26 +1,20 @@
 #include "GameplayHotbar.h"
 #include <nds.h>
-#include "ingamesubscreen.h"
+#include "ScreenImage.h"
 #include "InventoryScreen.h"
 #include "CraftingScreen.h"
 
 int GameplayHotbar::bgId = -1;
 
-void GameplayHotbar::show() {
-    BG_PALETTE_SUB[0] = 0;   // el menu de pausa (8 bits) deja su color 0 en la paleta: el fondo de la pantalla de 16 bits pasa a negro
-    if (bgId == -1) {
-        videoSetModeSub(MODE_5_2D | DISPLAY_BG3_ACTIVE);
-        vramSetBankC(VRAM_C_SUB_BG);
-        BG_PALETTE_SUB[0] = 0;   // fondo (backdrop) negro: mientras se escribe la imagen se ve negro, no el magenta del color 0 de otra paleta
-        bgId = bgInitSub(3, BgType_Bmp16, BgSize_B16_256x256, 0, 0);
-    }
+// 1.1: ingamesubscreen.png comes from NitroFS. compose() leaves the clean background in the RAM back buffer (HotbarIcons draws the slots
+// on it) and present() copies it whole right after a vblank: no flicker.
+u16* GameplayHotbar::compose() {
+    ScreenImage::load(ScreenImage::SUB, "ingamesubscreen");
+    return ScreenImage::compose16(ScreenImage::SUB);
+}
 
-    decompress((const void*)ingamesubscreenBitmap, bgGetGfxPtr(bgId), LZ77Vram);
-
-    u16* pixels = (u16*)bgGetGfxPtr(bgId);
-    for (int i = 0; i < 256 * 192; i++) {
-        pixels[i] |= BIT(15);
-    }
+void GameplayHotbar::present() {
+    bgId = ScreenImage::presentSub16();
 }
 
 static bool isInButtonRow(int touchX, int touchY, int buttonIndex) {

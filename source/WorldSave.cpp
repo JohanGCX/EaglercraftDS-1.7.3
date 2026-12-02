@@ -102,6 +102,29 @@ void WorldSave::writeActiveWorldName(const char* name) {
     fclose(f);
 }
 
+void WorldSave::writeWorldName(int worldNum, const char* name) {
+    if (!name || !name[0]) return;
+    char folder[64], path[96];
+    getWorldFolderPath(worldNum, folder);
+    snprintf(path, sizeof(path), "%s/name.dat", folder);
+    FILE* f = fopen(path, "wb");
+    if (!f) return;
+    fwrite(name, 1, strlen(name), f);
+    fclose(f);
+}
+
+unsigned int WorldSave::readLastPlayed(int worldNum) {
+    char folder[64], path[96];
+    getWorldFolderPath(worldNum, folder);
+    snprintf(path, sizeof(path), "%s/meta.dat", folder);
+    FILE* f = fopen(path, "rb");
+    if (!f) return 0;
+    unsigned int v = 0;
+    if (fseek(f, (long)offsetof(WorldMetadata, lastPlayed), SEEK_SET) != 0 || fread(&v, sizeof(v), 1, f) != 1) v = 0;
+    fclose(f);
+    return v;
+}
+
 int WorldSave::findFreeWorldSlot() {
     for (int n = 1; n <= 100; n++) {
         if (!worldSlotExists(n)) return n;

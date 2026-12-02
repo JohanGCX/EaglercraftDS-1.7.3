@@ -30,6 +30,8 @@ namespace PackImage {
 
     // Primera linea de pack.txt: solo caracteres imprimibles, sin espacios a los costados, como mucho cap - 1 letras
     void firstLine(const uint8_t* text, uint32_t len, char* out, int cap);
+    // 1.1: the line after it (BufferedReader.readLine twice, as TexturePackCustom), printable characters only, "" if there is none
+    void secondLine(const uint8_t* text, uint32_t len, char* out, int cap);
 }
 
 #endif

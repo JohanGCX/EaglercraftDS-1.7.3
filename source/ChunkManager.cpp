@@ -13,6 +13,10 @@
 #include "Caves.h"
 #include "Options.h"
 #include <malloc.h>
+#include <dirent.h>
+#include <string.h>
+#include <stdlib.h>
+#include "WorldSave.h"
 #include <new>
 #include <math.h>
 #include <stdio.h>
@@ -30,8 +34,109 @@ static inline int floorDiv(int a, int b) {
 // their corners are close enough to be visible.
 static inline bool cellInWindow(int dx, int dz, int r) {
     if (dx < -r || dx > r || dz < -r || dz > r) return false;
+    if (r >= 4) return 4 * (dx * dx + dz * dz) <= (2 * r + 1) * (2 * r + 1);   // 1.1: round window (radius r + 0,5), the corners are in the fog
     if (r >= 3 && (dx == -r || dx == r) && (dz == -r || dz == r)) return false;
     return true;
+}
+
+static int windowCountFor(int r) {
+    int n = 0;
+    for (int dx = -r; dx <= r; dx++) for (int dz = -r; dz <= r; dz++) if (cellInWindow(dx, dz, r)) n++;
+    return n;
+}
+
+// 1.1: index of the chunk files that exist in the active world folder, read once per ChunkManager (world start, dimension change).
+// Every new chunk used to try fopen on its file, and on FAT a missing file means scanning the whole folder (it grows with every saved
+// chunk). With the index, chunks without a file skip the SD card completely. Small open-addressing hash set; if the folder cannot be
+// listed or there is no RAM for the table, the index is off and every chunk tries its file as before.
+namespace {
+    u32* s_fileKeys = nullptr;
+    int s_fileCap = 0, s_fileCount = 0;
+    bool s_fileIndexOn = false;
+
+    bool fileKeyOf(int cx, int cz, u32& key) {
+        if (cx < -32767 || cx > 32767 || cz < -32767 || cz > 32767) return false;
+        key = ((u32)(cx + 32768) << 16) | (u32)(cz + 32768);   // never 0 (0 = empty slot)
+        return true;
+    }
+    inline int fileSlot(u32 key) { return (int)((key * 2654435761u) >> 8) & (s_fileCap - 1); }
+
+    bool fileIndexInsertRaw(u32 key) {
+        int i = fileSlot(key);
+        while (s_fileKeys[i] != 0) { if (s_fileKeys[i] == key) return true; i = (i + 1) & (s_fileCap - 1); }
+        s_fileKeys[i] = key;
+        s_fileCount++;
+        return true;
+    }
+
+    bool fileIndexGrow() {
+        const int newCap = s_fileCap ? s_fileCap * 2 : 1024;
+        u32* old = s_fileKeys;
+        const int oldCap = s_fileCap;
+        u32* n = (u32*)calloc(newCap, sizeof(u32));
+        if (!n) return false;
+        s_fileKeys = n; s_fileCap = newCap; s_fileCount = 0;
+        for (int i = 0; i < oldCap; i++) if (old[i]) fileIndexInsertRaw(old[i]);
+        free(old);
+        return true;
+    }
+
+    void fileIndexFree() {
+        free(s_fileKeys);
+        s_fileKeys = nullptr; s_fileCap = 0; s_fileCount = 0; s_fileIndexOn = false;
+    }
+
+    void fileIndexAdd(int cx, int cz) {
+        if (!s_fileIndexOn) return;
+        u32 key;
+        if (!fileKeyOf(cx, cz, key)) return;
+        if ((s_fileCount + 1) * 2 > s_fileCap && !fileIndexGrow()) { fileIndexFree(); return; }   // no RAM: index off, fopen as before
+        fileIndexInsertRaw(key);
+    }
+
+    // false only when the index is on and knows there is no file
+    bool fileMayExist(int cx, int cz) {
+        if (!s_fileIndexOn) return true;
+        u32 key;
+        if (!fileKeyOf(cx, cz, key)) return true;
+        int i = fileSlot(key);
+        while (s_fileKeys[i] != 0) { if (s_fileKeys[i] == key) return true; i = (i + 1) & (s_fileCap - 1); }
+        return false;
+    }
+
+    void fileIndexBuild(unsigned int seed) {
+        fileIndexFree();
+        char dirPath[96];
+        WorldSave::getActiveWorldPath(dirPath);
+        DIR* d = opendir(dirPath);
+        if (!d) return;
+        if (!fileIndexGrow()) { closedir(d); return; }
+        s_fileIndexOn = true;
+        while (struct dirent* e = readdir(d)) {
+            unsigned int fileSeed; int cx, cz;
+            if (strncmp(e->d_name, "mc_chunk_", 9) != 0) continue;
+            if (sscanf(e->d_name, "mc_chunk_%u_%d_%d.dat", &fileSeed, &cx, &cz) != 3 || fileSeed != seed) continue;
+            fileIndexAdd(cx, cz);
+            if (!s_fileIndexOn) break;
+        }
+        closedir(d);
+    }
+
+    // 1.1: libfat looks for free clusters by scanning the FAT forward from a hint that starts at the beginning of the card (and goes back
+    // whenever a file is truncated or removed). The first chunk file created after that scanned the whole used part of the card in the
+    // middle of the game (407 to 533 ms "chunk save" spikes). Once per boot, on the loading screen, a small file is written (and kept: a
+    // remove would move the hint back again), so that scan happens there. Later allocations continue from where it ended.
+    void fatWarmUp() {
+        static bool done = false;
+        if (done) return;
+        done = true;
+        remove("/mcdsefiles/fatwarm.tmp");   // left by a 1.1 test build (removed first: the write below then finds the hint past it)
+        FILE* f = fopen("/mcdsefiles/fatwarm.bin", "wb");
+        if (!f) return;
+        static const char zeros[512] = {};
+        fwrite(zeros, 1, sizeof(zeros), f);
+        fclose(f);
+    }
 }
 
 ChunkManager::ChunkManager(unsigned int seed_, int startChunkX, int startChunkZ) {
@@ -41,18 +146,16 @@ ChunkManager::ChunkManager(unsigned int seed_, int startChunkX, int startChunkZ)
     Liquid::resetTicks(); // sin ticks de líquidos pendientes de otro mundo
     FallingBlocks::clear(); // ni bloques cayendo del mundo anterior
 
-    // Modo de chunks de Options (fast / ds / dsi). El dsi solo vale en una DSi; si no alcanza la RAM para el pozo de chunks
-    // (o queda muy poca libre despues) se baja al modo anterior.
+    // Modo de chunks de Options (fast / ds / dsi). El dsi solo vale en una DSi. 1.1: the pool is sized for the largest mode this hardware
+    // runs (dsi on a DSi, ds on a DS), so the mode can change later without reloading (setChunkMode); if the RAM is not enough for it
+    // (or too little is left for the display lists), it drops one mode.
     int mode = Options::get().chunkMode;
     if (mode > 2) mode = 1;
     if (mode == 2 && !isDSiMode()) mode = 1;
+    int pm = isDSiMode() ? 2 : 1;
     for (;;) {
-        const int radius = (mode == 0) ? 1 : (mode == 1 ? 2 : 3);
-        windowRadius = radius;
-        windowSide = 2 * radius + 1;
-        windowCount = 0;
-        for (int dx = -radius; dx <= radius; dx++) for (int dz = -radius; dz <= radius; dz++) if (cellInWindow(dx, dz, radius)) windowCount++;
-        maxChunks = windowCount + (radius > 1 ? 3 : 7);
+        const int radius = WorldConfig::radiusForMode(pm);
+        maxChunks = windowCountFor(radius) + (radius > 1 ? 3 : 7);
         poolSize = maxChunks + POOL_SPARE;
 
         poolCount = 0;
@@ -65,13 +168,17 @@ ChunkManager::ChunkManager(unsigned int seed_, int startChunkX, int startChunkZ)
         }
         struct mallinfo mi = mallinfo();
         const long freeKB = ((long)(getHeapLimit() - getHeapEnd()) + (long)mi.fordblks) / 1024;
-        const long needKB = (mode == 2) ? 700 : 0;   // margen para las listas de dibujo
-        if (mode == 0 || (poolCount >= poolSize && freeKB >= needKB)) break;
+        const long needKB = (pm == 2) ? 2500 : 0;   // margen para las listas de dibujo (dsi: ~97 chunks)
+        if (pm == 0 || (poolCount >= poolSize && freeKB >= needKB)) break;
         for (int p = 0; p < poolCount; p++) delete pool[p];
         poolCount = 0;
-        mode--;
+        pm--;
     }
-    WorldConfig::setChunkMode(windowRadius, mode == 0 ? 1 : (mode == 1 ? 3 : 4), 1);   // dsi: 4 columnas por cuadro con el mismo tiempo que ds (el doble estiraba los cuadros)
+    poolMode = pm;
+    applyMode(mode < pm ? mode : pm);
+    forceRecenter = false;
+    fileIndexBuild(seed);   // 1.1: which chunk files exist (see fileMayExist)
+    fatWarmUp();            // 1.1: see fatWarmUp
 
     for (int i = 0; i < maxChunks; i++) {
         chunks[i] = nullptr;
@@ -96,8 +203,28 @@ ChunkManager::ChunkManager(unsigned int seed_, int startChunkX, int startChunkZ)
     }
 }
 
+void ChunkManager::applyMode(int mode) {
+    activeMode = mode;
+    windowRadius = WorldConfig::radiusForMode(mode);
+    windowSide = 2 * windowRadius + 1;
+    windowCount = windowCountFor(windowRadius);
+    WorldConfig::setChunkMode(windowRadius, mode == 0 ? 1 : (mode == 1 ? 3 : 4), 1);   // dsi: 4 columnas por cuadro con el mismo tiempo que ds (el doble estiraba los cuadros)
+}
+
+int ChunkManager::setChunkMode(int mode) {
+    if (mode < 0) mode = 0;
+    if (mode > poolMode) mode = poolMode;
+    if (mode == activeMode) return mode;
+    applyMode(mode);
+    forceRecenter = true;   // next update: the targets of the new window, nearest first (see recX)
+    return mode;
+}
+
 ChunkManager::~ChunkManager() {
     // chunks[] y la cola de guardado apuntan dentro del pool: se borra solo el pool
+    finishCurrentSave();   // 1.1: never leave a chunk file half written
+    cancelLoad();
+    fileIndexFree();
     for (int p = 0; p < poolCount; p++) {
         delete pool[p];
     }
@@ -117,15 +244,18 @@ MC_HOT int ChunkManager::worldToChunkCoord(float worldPos) const {
 }
 
 MC_HOT int ChunkManager::findSlot(int cx, int cz) const {
-    const int key = ((cx & 7) << 3) | (cz & 7);
+    const int key = ((cx & 15) << 4) | (cz & 15);
     const int hint = chunkLookup[key];
     if (hint < maxChunks && slotUsed[hint] && chunkPosX[hint] == cx && chunkPosZ[hint] == cz) return hint;
+    SlotMiss& m = slotMiss[key];
+    if (m.version == slotVersion && m.cx == cx && m.cz == cz) return -1;   // 1.1: known to be missing, nothing changed since
     for (int i = 0; i < maxChunks; i++) {
         if (slotUsed[i] && chunkPosX[i] == cx && chunkPosZ[i] == cz) {
             chunkLookup[key] = (unsigned char)i;
             return i;
         }
     }
+    m.cx = cx; m.cz = cz; m.version = slotVersion;
     return -1;
 }
 
@@ -156,14 +286,80 @@ void ChunkManager::releaseChunk(Chunk* c) {
     }
 }
 
+void ChunkManager::cancelLoad() {
+    if (loadSlot < 0) return;
+    fclose((FILE*)loadFile);
+    loadFile = nullptr;
+    loadSlot = -1;
+}
+
+void ChunkManager::stepLoad() {
+    PROFSTEP("load: read");
+    const int i = loadSlot;
+    const bool ok = chunks[i]->readLoadPiece(loadFile, loadPiece);
+    loadPiece++;
+    if (ok && loadPiece < Chunk::LOAD_PIECES) return;
+    const bool blocksOk = ok || loadPiece > 2;   // a short read in the metadata piece (old files) keeps the blocks
+    cancelLoad();
+    if (blocksOk && chunks[i]->finishLoad(loadName, ok)) {
+        loadingBiome[i] = true;                 // awaitingLoad sigue en true hasta que termine
+    } else {
+        awaitingLoad[i] = false;                // archivo corto o danado: el chunk se genera de la semilla
+    }
+}
+
+void ChunkManager::finishCurrentSave() {
+    while (saveCur) stepPendingSave();
+}
+
+void ChunkManager::stepPendingSave() {
+    PROFSTEP("chunk save");
+    if (!saveCur) {
+        if (pendingSaveCount <= 0) return;
+        Chunk* c = pendingSaveChunks[--pendingSaveCount];
+        if (!c->isGenerationComplete()) { releaseChunk(c); return; }   // never write an incomplete chunk (as saveToFile)
+        char name[96];
+        c->getSaveFilename(name);
+        // rewritten in place when the file exists (see Chunk::saveToFile); a new file is created directly
+        FILE* f = fileMayExist(c->getChunkX(), c->getChunkZ()) ? fopen(name, "r+b") : nullptr;
+        if (!f) f = fopen(name, "wb");
+        if (f) fileIndexAdd(c->getChunkX(), c->getChunkZ());
+        if (!f) { releaseChunk(c); return; }
+        saveCur = c; saveFile = f; savePiece = 0;
+        return;
+    }
+    if (savePiece < Chunk::SAVE_PIECES && saveCur->writeSavePiece(saveFile, savePiece)) {
+        savePiece++;
+        return;
+    }
+    fclose((FILE*)saveFile);   // all pieces written (or a write failed, as saveToFile: the file stays as it is)
+    releaseChunk(saveCur);
+    saveCur = nullptr; saveFile = nullptr;
+}
+
+void ChunkManager::finishSavesOf(int cx, int cz) {
+    if (saveCur && saveCur->getChunkX() == cx && saveCur->getChunkZ() == cz) finishCurrentSave();
+    for (int k = pendingSaveCount - 1; k >= 0; k--) {
+        Chunk* c = pendingSaveChunks[k];
+        if (c->getChunkX() != cx || c->getChunkZ() != cz) continue;
+        char name[96];
+        c->getSaveFilename(name);
+        if (c->saveToFile(name)) fileIndexAdd(c->getChunkX(), c->getChunkZ());
+        for (int j = k; j + 1 < pendingSaveCount; j++) pendingSaveChunks[j] = pendingSaveChunks[j + 1];
+        pendingSaveCount--;
+        releaseChunk(c);
+    }
+}
+
 void ChunkManager::flushOnePendingSave() {
     PROFSTEP("chunk save");
+    if (saveCur) { finishCurrentSave(); return; }
     if (pendingSaveCount <= 0) return;
     pendingSaveCount--;
     Chunk* toSave = pendingSaveChunks[pendingSaveCount];
     char oldFilename[96];
     toSave->getSaveFilename(oldFilename);
-    toSave->saveToFile(oldFilename);
+    if (toSave->saveToFile(oldFilename)) fileIndexAdd(toSave->getChunkX(), toSave->getChunkZ());
     releaseChunk(toSave);
 }
 
@@ -184,6 +380,7 @@ int ChunkManager::findOrCreateSlot(int cx, int cz, const int* protectX, const in
             chunkPosX[i] = cx;
             chunkPosZ[i] = cz;
             slotUsed[i] = true;
+            slotVersion++;
 
             // La carga de archivo se ENCOLA, no ocurre aquí — evita
             // ráfagas de varias aperturas de archivo en el mismo frame
@@ -223,6 +420,7 @@ int ChunkManager::findOrCreateSlot(int cx, int cz, const int* protectX, const in
     }
 
     if (farthestIndex == -1) return -1;
+    if (farthestIndex == loadSlot) cancelLoad();   // 1.1: its file was being read in pieces
 
     if (lastUsedChunk == chunks[farthestIndex]) {
         lastUsedChunk = nullptr;
@@ -246,7 +444,7 @@ int ChunkManager::findOrCreateSlot(int cx, int cz, const int* protectX, const in
     // inmediato mientras su archivo guardado (si existe) se carga
     // más adelante, en cola, sin bloquear este frame.
     chunks[farthestIndex] = acquireChunk(cx, cz);
-    if (!chunks[farthestIndex]) { slotUsed[farthestIndex] = false; return -1; }
+    if (!chunks[farthestIndex]) { slotUsed[farthestIndex] = false; slotVersion++; return -1; }
 
     if (pendingLoadCount < maxChunks) {
         pendingLoadSlots[pendingLoadCount] = farthestIndex;
@@ -258,6 +456,7 @@ int ChunkManager::findOrCreateSlot(int cx, int cz, const int* protectX, const in
     chunkPosX[farthestIndex] = cx;
     chunkPosZ[farthestIndex] = cz;
     wasComplete[farthestIndex] = false;
+    slotVersion++;
 
     return farthestIndex;
 }
@@ -278,33 +477,54 @@ void ChunkManager::update(float playerX, float playerZ) {
         }
     }
 
-    if (pendingLoadCount > 0) {
+    if (loadSlot >= 0) {
+        stepLoad();
+    } else if (pendingLoadCount > 0) {
         pendingLoadCount--;
         int i = pendingLoadSlots[pendingLoadCount];
 
         if (slotUsed[i]) {
-            char filename[96];
-            Chunk::getSaveFilenameFor(chunkPosX[i], chunkPosZ[i], seed, filename);
-            if (chunks[i]->loadFromFile(filename)) {   // etapa 1: abrir y leer. Bioma y colores se calculan despues, repartidos (abajo)
-                loadingBiome[i] = true;                 // awaitingLoad sigue en true hasta que termine
+            finishSavesOf(chunkPosX[i], chunkPosZ[i]);   // 1.1: walking back to a chunk whose save is still in pieces
+            Chunk::getSaveFilenameFor(chunkPosX[i], chunkPosZ[i], seed, loadName);
+            FILE* f = nullptr;
+            if (fileMayExist(chunkPosX[i], chunkPosZ[i])) { PROFSTEP("load: open"); f = fopen(loadName, "rb"); }
+            if (f) {   // 1.1: read in pieces over the next frames (stepLoad); bioma y colores se calculan despues, repartidos (abajo)
+                loadSlot = i; loadFile = f; loadPiece = 0;
             } else {
                 awaitingLoad[i] = false;                // sin archivo: el chunk se genera de la semilla
             }
         }
     }
 
-    if (pendingSaveCount > 0) {
-        flushOnePendingSave();
-    }
+    if (saveCur || pendingSaveCount > 0) stepPendingSave();
 
     // Cuántos chunks distintos reciben su turno normal de trabajo
     // este frame — 1 es muy lento en total, 9 (todos) causa los
     // picos originales. Ajustable a prueba y error.
-    const int MAX_CONCURRENT_HEAVY_CHUNKS = 3;
+    const int MAX_CONCURRENT_HEAVY_CHUNKS = Chunk::heavyBudgetBoosted() ? 5 : 3;   // 1.1: more chunks when the frame has spare time
 
     int processedHeavy = 0;
     Chunk::beginHeavyFrame();
     Caves::beginFrame();
+
+    // 1.1: in an iteration that neither draws nor ticks, part of the heavy time (up to 5 ms, counted in the heavy budget) builds the first
+    // display lists of the nearest finished chunk, so it appears sooner (and the hole where it is not drawn yet closes sooner)
+    if (Chunk::heavyBudgetBoosted() && !Governor::skipHeavy()) {
+        const int ccx = centerIndex >= 0 ? chunkPosX[centerIndex] : 0;
+        const int ccz = centerIndex >= 0 ? chunkPosZ[centerIndex] : 0;
+        int best = -1, bestKey = 0x7FFFFFFF;
+        for (int i = 0; i < maxChunks; i++) {
+            if (!slotUsed[i] || !chunks[i]->wantsFirstBuild()) continue;
+            const int key = priorityKey(chunkPosX[i] - ccx, chunkPosZ[i] - ccz);
+            if (key < bestKey) { bestKey = key; best = i; }
+        }
+        if (best >= 0) {
+            PROFSTEP("list prebuild");
+            PROF(Prof::DL_REBUILD);
+            Chunk::beginRebuildWindow(33514u * 5);
+            chunks[best]->prebuildDisplayList(this);
+        }
+    }
 
     // Un chunk recien leido del disco termina su bioma/colores en varios cuadros (el mas cercano primero); los demas esperan su turno
     if (!Governor::skipHeavy()) {
@@ -333,7 +553,8 @@ void ChunkManager::update(float playerX, float playerZ) {
         for (int i = 0; i < maxChunks; i++) {
             if (!slotUsed[i] || !needsHeavyWork(i)) continue;
             const int ddx = chunkPosX[i] - ccx, ddz = chunkPosZ[i] - ccz;
-            const int key = ddx * ddx + ddz * ddz;
+            if (!cellInWindow(ddx, ddz, windowRadius)) continue;   // 1.1: chunks kept outside the window (smaller mode) wait
+            const int key = priorityKey(ddx, ddz);
             int p = heavyCount++;
             while (p > 0 && heavyKey[p - 1] > key) { heavyKey[p] = heavyKey[p - 1]; heavyOrder[p] = heavyOrder[p - 1]; p--; }
             heavyKey[p] = key; heavyOrder[p] = i;
@@ -372,8 +593,9 @@ void ChunkManager::update(float playerX, float playerZ) {
 
     // Un vecino por cuadro (28 columnas, ~9 ms). Varias terminaciones seguidas sobre el mismo vecino se resuelven con un solo recálculo.
     if (!Governor::skipHeavy()) {
-        for (int k = 0; k < maxChunks; k++) {
-            int j = (heavyWorkRotationStart + k) % maxChunks;
+        int j = heavyWorkRotationStart % maxChunks;   // 1.1: the same order as (start + k) % maxChunks, one division per frame
+        if (j < 0) j += maxChunks;
+        for (int k = 0; k < maxChunks; k++, j = (j + 1 == maxChunks) ? 0 : j + 1) {
             if (!slotUsed[j] || !borderRefreshPending[j]) continue;
             if (chunks[j]->isGenerationComplete()) {
                 PROFSTEP("neighbors");
@@ -386,6 +608,8 @@ void ChunkManager::update(float playerX, float playerZ) {
 
     // Chunks SIN trabajo pesado (ya completos, sin recálculo
     // pendiente) igual reciben su update normal, es barato
+    {
+    PROFSTEP("light updates");   // 1.1: named for the spike log
     for (int i = 0; i < maxChunks; i++) {
         if (!slotUsed[i]) continue;
         if (needsHeavyWork(i)) continue; // ya se procesó arriba si le tocaba
@@ -395,6 +619,7 @@ void ChunkManager::update(float playerX, float playerZ) {
 
         chunks[i]->update(this);
         wasComplete[i] = chunks[i]->isGenerationComplete();
+    }
     }
 
     heavyWorkRotationStart = (heavyWorkRotationStart + 1) % maxChunks;
@@ -407,7 +632,8 @@ void ChunkManager::update(float playerX, float playerZ) {
     // chunks en cadena al caminar justo sobre un borde.
     const float RECENTER_MARGIN = 1.0f;
 
-    bool needsRecenter = (centerIndex == -1);
+    bool needsRecenter = (centerIndex == -1) || forceRecenter;
+    forceRecenter = false;
     if (fillPending && isGenerationComplete()) {   // el 3 x 3 inicial ya está: se crea el resto de la ventana (ya con el juego en marcha)
         fillPending = false;
         needsRecenter = true;
@@ -420,36 +646,75 @@ void ChunkManager::update(float playerX, float playerZ) {
     }
 
     if (needsRecenter) {
+        PROFSTEP("recenter");   // 1.1: named, so the spike log shows what a window move costs (evictions, new chunk objects)
         int playerChunkX = worldToChunkCoord(playerX);
         int playerChunkZ = worldToChunkCoord(playerZ);
 
-        // Calculamos las 9 posiciones objetivo (ventana 3x3, radio 1)
-        // ANTES de pedir ninguna, así ningún findOrCreateSlot
-        // individual puede expulsar un chunk que otra de las 9 va a
-        // necesitar dentro de este mismo recentrado.
-        int targetX[CAP_CHUNKS], targetZ[CAP_CHUNKS];
+        // Calculamos las posiciones objetivo ANTES de pedir ninguna, así ningún findOrCreateSlot individual puede expulsar un chunk que otra
+        // va a necesitar dentro de este mismo recentrado. 1.1: sorted nearest first and created a few per frame (below), not all at once
         int idx = 0;
         for (int dx = -windowRadius; dx <= windowRadius; dx++) {
             for (int dz = -windowRadius; dz <= windowRadius; dz++) {
                 if (!cellInWindow(dx, dz, windowRadius)) continue;   // dsi: no corners
-                targetX[idx] = playerChunkX + dx;
-                targetZ[idx] = playerChunkZ + dz;
-                idx++;
+                const int key = priorityKey(dx, dz);
+                int p = idx++;
+                while (p > 0) {
+                    const int qx = recX[p - 1] - playerChunkX, qz = recZ[p - 1] - playerChunkZ;
+                    if (priorityKey(qx, qz) <= key) break;
+                    recX[p] = recX[p - 1]; recZ[p] = recZ[p - 1]; p--;
+                }
+                recX[p] = playerChunkX + dx;
+                recZ[p] = playerChunkZ + dz;
             }
         }
+        recCount = idx;
+        recNext = 0;
+        recCX = playerChunkX;
+        recCZ = playerChunkZ;
+    }
 
-        for (int t = 0; t < windowCount; t++) {
-            int slot = findOrCreateSlot(targetX[t], targetZ[t], targetX, targetZ, windowCount);
-            if (targetX[t] == playerChunkX && targetZ[t] == playerChunkZ) {
-                centerIndex = slot;
+    // 1.1: a window move used to evict and create every new chunk in one frame (5 in ds mode, 7 in dsi: recenter 11 to 48 ms). Now at most
+    // MAX_NEW_PER_FRAME new chunk objects per frame, nearest first; chunks already loaded cost nothing. A new chunk does not force a queued
+    // save through in the same frame (8 to 10 ms) unless it is next to the player: it waits until the save queue frees a pool object.
+    if (recNext < recCount) {
+        PROFSTEP("recenter");
+        const int MAX_NEW_PER_FRAME = 2;
+        int created = 0;
+        while (recNext < recCount) {
+            const int tx = recX[recNext], tz = recZ[recNext];
+            int slot = findSlot(tx, tz);
+            if (slot < 0) {
+                if (created >= MAX_NEW_PER_FRAME) break;
+                const int ddx = tx - recCX, ddz = tz - recCZ;
+                if (ddx * ddx + ddz * ddz > 2 && (saveCur || pendingSaveCount > 0)) {
+                    bool freeObject = false;
+                    for (int q = 0; q < poolCount; q++) if (!poolInUse[q]) { freeObject = true; break; }
+                    if (!freeObject) break;
+                }
+                slot = findOrCreateSlot(tx, tz, recX, recZ, recCount);
+                created++;
             }
+            if (tx == recCX && tz == recCZ) centerIndex = slot;
+            recNext++;
         }
     }
+}
+
+bool ChunkManager::nearChunksPending() const {
+    if (centerIndex < 0) return true;
+    const int ccx = chunkPosX[centerIndex], ccz = chunkPosZ[centerIndex];
+    for (int dx = -1; dx <= 1; dx++)
+        for (int dz = -1; dz <= 1; dz++) {
+            const int s = findSlot(ccx + dx, ccz + dz);
+            if (s < 0 || (!chunks[s]->hasBuiltDisplayList() && !chunks[s]->isFarInSmart())) return true;   // 1.1: far terrain on purpose counts as ready
+        }
+    return false;
 }
 
 void ChunkManager::setSkylightSubtract(int v) {
     if (v == skylightSubtract) return;
     skylightSubtract = v;
+    Chunk::setLodSkySubtract(v);   // 1.1
     for (int i = 0; i < maxChunks; i++) {
         if (slotUsed[i]) chunks[i]->markLightDirty();
     }
@@ -472,12 +737,51 @@ Chunk* ChunkManager::getChunkAt(float worldX, float worldZ) const {
 }
 
 bool ChunkManager::isGenerationComplete() const {
+    const int ccx = centerIndex >= 0 ? chunkPosX[centerIndex] : 0;
+    const int ccz = centerIndex >= 0 ? chunkPosZ[centerIndex] : 0;
     for (int i = 0; i < maxChunks; i++) {
-        if (slotUsed[i] && !chunks[i]->isGenerationComplete()) {
-            return false;
-        }
+        if (!slotUsed[i] || chunks[i]->isGenerationComplete()) continue;
+        // 1.1: a chunk left outside the window gets no heavy work (update) until the window comes back to it, so it must not count here.
+        // A saved world whose player is far from the start chunk recentres the window on the loading screen and left a few unfinished
+        // chunks of the first window in the spare slots: the loading screen then waited for them forever.
+        if (centerIndex >= 0 && !cellInWindow(chunkPosX[i] - ccx, chunkPosZ[i] - ccz, windowRadius)) continue;
+        return false;
     }
     return true;
+}
+
+bool ChunkManager::isNearComplete(int radius) const {
+    if (centerIndex < 0) return false;
+    const int ccx = chunkPosX[centerIndex], ccz = chunkPosZ[centerIndex];
+    for (int dx = -radius; dx <= radius; dx++)
+        for (int dz = -radius; dz <= radius; dz++) {
+            const int s = findSlot(ccx + dx, ccz + dz);
+            if (s < 0 || !chunks[s]->isGenerationComplete()) return false;
+        }
+    return true;
+}
+
+int ChunkManager::loadPercent(int radius) const {
+    const int ccx = centerIndex >= 0 ? chunkPosX[centerIndex] : 0;
+    const int ccz = centerIndex >= 0 ? chunkPosZ[centerIndex] : 0;
+    if (radius >= 0) {   // hot respawn: the 3 x 3 the game waits for (a chunk not created yet counts as 0)
+        int sum = 0, n = 0;
+        for (int dx = -radius; dx <= radius; dx++)
+            for (int dz = -radius; dz <= radius; dz++) {
+                const int s = findSlot(ccx + dx, ccz + dz);
+                sum += s >= 0 ? chunks[s]->progress256() : 0;
+                n++;
+            }
+        return sum * 100 / (n * 256);
+    }
+    int sum = 0, n = 0;
+    for (int i = 0; i < maxChunks; i++) {   // the same chunks as isGenerationComplete
+        if (!slotUsed[i]) continue;
+        if (centerIndex >= 0 && !cellInWindow(chunkPosX[i] - ccx, chunkPosZ[i] - ccz, windowRadius) && !chunks[i]->isGenerationComplete()) continue;
+        sum += chunks[i]->progress256();
+        n++;
+    }
+    return n ? sum * 100 / (n * 256) : 0;
 }
 
 bool ChunkManager::isSolidAt(float x, float y, float z) const {
@@ -490,6 +794,14 @@ bool ChunkManager::isSolidAt(float x, float y, float z) const {
 }
 
 void ChunkManager::drawAll(float playerX, float playerY, float playerZ, float lookDirX, float lookDirY, float lookDirZ) {
+    {   // 1.1: remembered for the generation order (priorityKey)
+        const float hl2 = lookDirX * lookDirX + lookDirZ * lookDirZ;
+        if (hl2 > 0.01f) {
+            const float inv = 1.0f / sqrtf(hl2);
+            lastLookX = lookDirX * inv; lastLookZ = lookDirZ * inv;
+            lastLookX8 = (int)(lastLookX * 256.0f); lastLookZ8 = (int)(lastLookZ * 256.0f);
+        }
+    }
     const float CHUNK_RADIUS = 6.0f;
     const float maxDist = WorldConfig::renderDistance() + CHUNK_RADIUS;
     const float maxDistSq = maxDist * maxDist;
@@ -550,12 +862,59 @@ void ChunkManager::drawAll(float playerX, float playerY, float playerZ, float lo
         drawDistSq[b + 1] = dist;
     }
 
-    int vertBudget = Options::get().renderQuality == 2 ? 7000 : (Options::get().renderQuality == 1 ? 11000 : 15000); // deja margen para brazo/mirilla/overlay/ítems tirados
+    // 1.1: cave culling. Breadth-first walk from the camera's section: a neighbour section is reached through a face only if the current
+    // section links the face it was entered by to that face (Chunk::sectionConn), and never back against a direction already taken
+    // (as Minecraft's RenderGlobal). Sections not reached are not drawn. Chunks without links yet count as open (all faces linked).
+    u8 visMask[CAP_CHUNKS];
+    {
+        const int camCX = worldToChunkCoord(playerX), camCZ = worldToChunkCoord(playerZ);
+        const int camY = (int)floorf(playerY + 1.5f);   // grid layer of the eye (world y = layer - 1, a block centred on its layer)
+        const int startSlot = findSlot(camCX, camCZ);
+        if (startSlot < 0 || camY < 0 || camY >= WorldConfig::SIZE_Y) {
+            for (int i = 0; i < maxChunks; i++) visMask[i] = 0xFF;   // camera outside the world or its chunk: no culling
+        } else {
+            struct Node { u8 slot, sec; s8 entry; u8 dirs; };
+            static Node queue[CAP_CHUNKS * Chunk::SECTIONS];
+            u8 seen[CAP_CHUNKS];
+            s8 nb[CAP_CHUNKS][4];   // 1.1: horizontal neighbour slots, looked up once per frame (-2 = not looked up yet, -1 = none)
+            for (int i = 0; i < maxChunks; i++) { visMask[i] = 0; seen[i] = 0; nb[i][0] = nb[i][1] = nb[i][2] = nb[i][3] = -2; }
+            static const int DX[6] = { 0, 0, 0, 0, -1, 1 }, DY[6] = { -1, 1, 0, 0, 0, 0 }, DZ[6] = { 0, 0, -1, 1, 0, 0 };
+            int head = 0, tail = 0;
+            const int startSec = camY >> 4;
+            queue[tail++] = { (u8)startSlot, (u8)startSec, -1, 0 };
+            seen[startSlot] |= (u8)(1 << startSec);
+            while (head < tail) {
+                const Node n = queue[head++];
+                visMask[n.slot] |= (u8)(1 << n.sec);
+                const u8* conn = chunks[n.slot]->sectionConn(n.sec);
+                const int ncx = chunkPosX[n.slot], ncz = chunkPosZ[n.slot];
+                for (int d = 0; d < 6; d++) {
+                    if (n.dirs & (1 << (d ^ 1))) continue;                       // never back against a direction already taken
+                    if (n.entry >= 0 && !(conn[n.entry] & (1 << d))) continue;  // no air path from the entry face to this one
+                    const int sec = n.sec + DY[d];
+                    if (sec < 0 || sec >= Chunk::SECTIONS) continue;
+                    int slot = n.slot;
+                    if (DX[d] || DZ[d]) {
+                        s8& cached = nb[n.slot][d - 2];
+                        if (cached == -2) cached = (s8)findSlot(ncx + DX[d], ncz + DZ[d]);
+                        slot = cached;
+                        if (slot < 0) continue;
+                    }
+                    if (seen[slot] & (1 << sec)) continue;
+                    seen[slot] |= (u8)(1 << sec);
+                    queue[tail++] = { (u8)slot, (u8)sec, (s8)(d ^ 1), (u8)(n.dirs | (1 << d)) };
+                }
+            }
+        }
+    }
+
+    int vertBudget = 1 << 30; // 1.1: no soft cap (it cut single bands out of far chunks); the real GPU limit is handled by Chunk::adaptDetail
     int rebuildBandBudget = Governor::skipHeavy() ? 0 : 64; // 64 ya no limita en la práctica: manda el presupuesto de tiempo; 0 = Governor salta las listas este cuadro
     Chunk::beginRebuildFrame();
 
     for (int k = 0; k < drawCount; k++) {
         int i = drawOrder[k];
+        chunks[i]->setVisibleSections(visMask[i]);   // 1.1: cave culling
         chunks[i]->draw(playerX, playerY, playerZ, lookDirX, lookDirY, lookDirZ, this, &vertBudget, &rebuildBandBudget);
     }
 }
@@ -626,10 +985,10 @@ void ChunkManager::floodFillSkyLight(LightNode* seeds, int seedCount) const {
             int lxi = nx & 7;
             int lzi = nz & 7;
 
-            const BlockType nbType = nc->getBlockType(lxi, ny, lzi);
-            if (isLightOpaque(nbType)) continue;
+            const unsigned nbFlags = blockTypeFlags()[(unsigned)nc->getBlockType(lxi, ny, lzi)];   // 1.1: one table read for both tests
+            if (nbFlags & BTF_LIGHT_OPAQUE) continue;
 
-            const int dimmed = (int)node.level - 1 - lightDim(nbType);
+            const int dimmed = (int)node.level - 1 - ((nbFlags & BTF_LIGHT_DIM) ? 3 : 0);
             if (dimmed <= 0) continue;
             u8 newLevel = (u8)dimmed;
             if (nc->getSkyLight(lxi, ny, lzi) >= newLevel) continue;
@@ -1017,8 +1376,10 @@ void ChunkManager::removeBlockLight(float worldX, float worldY, float worldZ) co
     floodFillBlockLight(relightSeeds, relightCount);
 }
 
-int ChunkManager::saveModifiedChunks() const {
+int ChunkManager::saveModifiedChunks() {
     int savedCount = 0;
+    finishCurrentSave();
+    while (pendingSaveCount > 0) flushOnePendingSave();
 
     for (int i = 0; i < maxChunks; i++) {
         if (!slotUsed[i]) continue;
@@ -1028,6 +1389,7 @@ int ChunkManager::saveModifiedChunks() const {
         chunks[i]->getSaveFilename(filename);
 
         if (chunks[i]->saveToFile(filename)) {
+            fileIndexAdd(chunks[i]->getChunkX(), chunks[i]->getChunkZ());
             savedCount++;
         }
     }
@@ -1178,7 +1540,8 @@ namespace {
         const int cx = gx >= 0 ? gx / WorldConfig::SIZE_X : -((-gx + WorldConfig::SIZE_X - 1) / WorldConfig::SIZE_X);
         const int cz = gz >= 0 ? gz / WorldConfig::SIZE_Z : -((-gz + WorldConfig::SIZE_Z - 1) / WorldConfig::SIZE_Z);
         Chunk* c = cm.getChunkByChunkCoord(cx, cz);
-        if (!c || !c->isGenerationComplete()) return -1;
+        // 1.1: a chunk whose sky light is still being computed reads as "unknown" (before, its light read 0: grass turned to dirt)
+        if (!c || !c->isGenerationComplete() || c->isInitialSkyLightPending()) return -1;
         const int xi = gx - cx * WorldConfig::SIZE_X, zi = gz - cz * WorldConfig::SIZE_Z;
         int sky = (int)c->getSkyLight(xi, gy, zi) - cm.getSkylightSubtract();
         if (sky < 0) sky = 0;
@@ -1227,10 +1590,13 @@ namespace {
         const int cx = gx >= 0 ? gx / WorldConfig::SIZE_X : -((-gx + WorldConfig::SIZE_X - 1) / WorldConfig::SIZE_X);
         const int cz = gz >= 0 ? gz / WorldConfig::SIZE_Z : -((-gz + WorldConfig::SIZE_Z - 1) / WorldConfig::SIZE_Z);
         Chunk* c = cm.getChunkByChunkCoord(cx, cz);
-        if (!c || !c->isGenerationComplete()) return -1;
+        // 1.1: while a chunk's sky light is still being computed its light reads 0, and every flower, sapling and tall grass of a new chunk
+        // broke and dropped its item (the flowers and seeds lying around in new worlds). Such a chunk is "unknown", as an unloaded one.
+        if (!c || !c->isGenerationComplete() || c->isInitialSkyLightPending()) return -1;
         const int xi = gx - cx * WorldConfig::SIZE_X, zi = gz - cz * WorldConfig::SIZE_Z;
         const int sky = (int)c->getSkyLight(xi, gy, zi), bl = (int)c->getBlockLight(xi, gy, zi);
-        sky15 = sky >= 15;
+        // World.canBlockSeeTheSky uses the height map, not the light: nothing opaque above (the light flood between chunks may lag behind)
+        sky15 = sky >= 15 || (c->isSkyBaseReady() && gy >= c->getSkyBottom(xi, zi));
         return sky > bl ? sky : bl;
     }
 
@@ -1304,9 +1670,11 @@ void ChunkManager::tickLiquids() {
     // Ticks aleatorios (World.updateBlocksAndPlayCaveSounds): en el original son 80 celdas por chunk de 16x16x128 y por tick; aquí,
     // 20 por chunk de 8x8x128. La lava quieta puede prender fuego a lo inflamable que tiene encima (BlockStationary.updateTick).
     static unsigned int s_randomTickRng = 2463534242u;
+    const int rcx = centerIndex >= 0 ? chunkPosX[centerIndex] : 0, rcz = centerIndex >= 0 ? chunkPosZ[centerIndex] : 0;
     for (int i = 0; i < maxChunks; i++) {
         Chunk* c = chunks[i];
         if (!slotUsed[i] || !c || !c->isGenerationComplete()) continue;
+        if (centerIndex >= 0 && (chunkPosX[i] - rcx > 3 || rcx - chunkPosX[i] > 3 || chunkPosZ[i] - rcz > 3 || rcz - chunkPosZ[i] > 3)) continue;   // 1.1: as the 1.0.x dsi window (radius 5: 4x the CPU)
         for (int k = 0; k < 20; k++) {
             s_randomTickRng = s_randomTickRng * 1664525u + 1013904223u;
             unsigned int r = s_randomTickRng >> 8;

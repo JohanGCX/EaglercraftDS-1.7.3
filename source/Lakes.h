@@ -21,9 +21,22 @@ struct JRandom {
     uint64_t seed;
     explicit JRandom(long long s) { setSeed(s); }
     void setSeed(long long s) { seed = ((uint64_t)s ^ 0x5DEECE66DULL) & ((1ULL << 48) - 1); }
+    // 1.1: the 48-bit step in 32-bit pieces (the same numbers). The DS runs this code as Thumb-1, which has no 32 x 32 -> 64 multiply:
+    // the 64-bit product was a library call (__aeabi_lmul) on every number, a sixth of the Nether's glowstone generation.
     int next(int bits) {
-        seed = (seed * 0x5DEECE66DULL + 0xBULL) & ((1ULL << 48) - 1);
-        return (int)(int32_t)(uint32_t)(seed >> (48 - bits));
+        const uint32_t lo = (uint32_t)seed, hi = (uint32_t)(seed >> 32) & 0xFFFFu;
+        const uint32_t l0 = lo & 0xFFFFu, l1 = lo >> 16;
+        const uint32_t p00 = l0 * 0xE66Du, p01 = l0 * 0xDEECu, p10 = l1 * 0xE66Du, p11 = l1 * 0xDEECu;   // lo * 0xDEECE66D in 16-bit parts
+        const uint32_t mid = (p00 >> 16) + (p01 & 0xFFFFu) + (p10 & 0xFFFFu);
+        uint32_t rlo = (p00 & 0xFFFFu) | (mid << 16);
+        uint32_t rhi = p11 + (p01 >> 16) + (p10 >> 16) + (mid >> 16) + lo * 5u + hi * 0xDEECE66Du;   // + (lo * 5 + hi * 0xDEECE66D) << 32
+        rlo += 0xBu;
+        if (rlo < 0xBu) rhi++;
+        rhi &= 0xFFFFu;
+        seed = ((uint64_t)rhi << 32) | rlo;
+        const int shift = 48 - bits;   // bits <= 32: shift >= 16
+        const uint32_t v = shift >= 32 ? rhi >> (shift - 32) : (rlo >> shift) | (rhi << (32 - shift));
+        return (int)(int32_t)v;
     }
     int nextInt(int n) {
         if ((n & -n) == n) return (int)(((int64_t)n * (int64_t)next(31)) >> 31);

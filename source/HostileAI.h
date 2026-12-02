@@ -122,8 +122,8 @@ namespace HostileAI {
         dx *= (double)speed; dy *= (double)speed; dz *= (double)speed;
         a.mx = dx; a.my = dy; a.mz = dz;
         const double h = sqrt(dx * dx + dz * dz);
-        a.yaw = a.prevYaw = (float)(atan2(dx, dz) * 180.0 / PI_D);
-        a.pitch = a.prevPitch = (float)(atan2(dy, h) * 180.0 / PI_D);
+        a.yaw = a.prevYaw = (float)(MobMath::atan2Deg(dx, dz));
+        a.pitch = a.prevPitch = (float)(MobMath::atan2Deg(dy, h));
         a.ticksInGround = 0;
     }
 
@@ -159,7 +159,7 @@ namespace HostileAI {
                     sink.addArrow(a);
                     s.attackTime = 30;
                 }
-                s.yaw = (float)(atan2(dz, dx) * 180.0 / PI_D) - 90.0f;
+                s.yaw = (float)(MobMath::atan2Deg(dz, dx)) - 90.0f;
                 s.hasAttacked = true;
             }
             break;
@@ -313,7 +313,7 @@ namespace HostileAI {
             if (have) {
                 const double dx = nx - s.x, dz = nz - s.z;
                 const double dy = (double)(ny - ((int)floor(s.y) + 1));
-                float diff = (float)AnimalAI::wrap180(atan2(dz, dx) * 180.0 / PI_D - 90.0 - (double)s.yaw);
+                float diff = (float)AnimalAI::wrap180(MobMath::atan2Deg(dz, dx) - 90.0 - (double)s.yaw);
                 if (diff > 30.0f) diff = 30.0f;
                 if (diff < -30.0f) diff = -30.0f;
                 s.moveForward = s.moveSpeed;
@@ -321,7 +321,7 @@ namespace HostileAI {
                 if (s.hasAttacked && s.hasTarget) {                         // se mueve de lado mirando al objetivo
                     const double tx = pl.x - s.x, tz = pl.z - s.z;
                     const float old = s.yaw;
-                    s.yaw = (float)(atan2(tz, tx) * 180.0 / PI_D) - 90.0f;
+                    s.yaw = (float)(MobMath::atan2Deg(tz, tx)) - 90.0f;
                     const float a = (old - s.yaw + 90.0f) * 3.14159265f / 180.0f;
                     s.moveStrafing = -sinf(a) * s.moveForward;
                     s.moveForward = cosf(a) * s.moveForward;
@@ -425,7 +425,7 @@ namespace HostileAI {
             const double tx = pl.x - s.x;
             const double ty = (pl.y - 1.62 + 0.9) - (s.y + s.height * 0.5);
             const double tz = pl.z - s.z;
-            s.yaw = s.bodyYaw = -(float)(atan2(tx, tz) * 180.0 / PI_D);
+            s.yaw = s.bodyYaw = -(float)(MobMath::atan2Deg(tx, tz));
             if (w.lineClear(s.x, s.y + s.height * 0.85, s.z, pl.x, pl.y + 0.12, pl.z)) {
                 ++s.attackCounter;
                 if (s.attackCounter == 20) {
@@ -447,7 +447,7 @@ namespace HostileAI {
                 --s.attackCounter;
             }
         } else {
-            s.yaw = s.bodyYaw = -(float)(atan2(s.motionX, s.motionZ) * 180.0 / PI_D);
+            s.yaw = s.bodyYaw = -(float)(MobMath::atan2Deg(s.motionX, s.motionZ));
             if (s.attackCounter > 0) --s.attackCounter;
         }
     }
@@ -514,6 +514,12 @@ namespace HostileAI {
     // ---- Un tick (20 Hz) de un mob ----
     template <class W, class R, class S>
     void tick(Mob& s, W& w, R& rng, const PlayerPos& pl, S& sink) {
+#if MOB_PROF
+        u32 profT = Prof::now();   // 1.1: MobProf sections (q0 checks, q1 action state, q2 move, q3 the rest)
+        auto profMark = [&](int k) { const u32 n = Prof::now(); MobProf::c().q[k] += n - profT; profT = n; };
+#else
+        auto profMark = [](int) {};
+#endif
         s.prevX = s.x; s.prevY = s.y; s.prevZ = s.z;
         s.prevYaw = s.yaw; s.prevPitch = s.pitch; s.prevBodyYaw = s.bodyYaw;
         ++s.ticksExisted;
@@ -585,6 +591,7 @@ namespace HostileAI {
         }
 
         // ---- IA y movimiento segun el tipo ----
+        profMark(0);
         if (s.hkind == H_SQUID) {
             const bool inW = AnimalAI::inWater(s, w);
             if (s.hs.health <= 0) { s.isJumping = false; s.moveStrafing = 0.0f; s.moveForward = 0.0f; s.randomYawVelocity = 0.0f; }
@@ -592,7 +599,7 @@ namespace HostileAI {
             const float landed = AnimalAI::moveEntity(s, s.motionX, s.motionY, s.motionZ, w);   // moveEntityWithHeading: solo mueve
             if (landed > 0.0f) { const int d = (int)ceil((double)(landed - 3.0f)); if (d > 0) AnimalAI::damage(s, d, false, 0.0, 0.0); }
             s.prevLimbSwingAmount = s.limbSwingAmount;
-            { const double vx = s.x - s.prevX, vz = s.z - s.prevZ; float v = (float)(sqrt(vx * vx + vz * vz) * 4.0); if (v > 1.0f) v = 1.0f; s.limbSwingAmount += (v - s.limbSwingAmount) * 0.4f; s.limbSwing += s.limbSwingAmount; }
+            { const double vx = s.x - s.prevX, vz = s.z - s.prevZ; float v = sqrtf((float)(vx * vx + vz * vz)) * 4.0f; if (v > 1.0f) v = 1.0f; s.limbSwingAmount += (v - s.limbSwingAmount) * 0.4f; s.limbSwing += s.limbSwingAmount; }
             squidAnimate(s, w, rng);
             while (s.yaw - s.prevYaw < -180.0f) s.prevYaw -= 360.0f;
             while (s.yaw - s.prevYaw >= 180.0f) s.prevYaw += 360.0f;
@@ -610,7 +617,7 @@ namespace HostileAI {
             const double f = inW ? 0.8 : (s.onGround ? 0.546 : 0.91);
             s.motionX *= f; s.motionY *= f; s.motionZ *= f;
             s.prevLimbSwingAmount = s.limbSwingAmount;
-            { const double vx = s.x - s.prevX, vz = s.z - s.prevZ; float v = (float)(sqrt(vx * vx + vz * vz) * 4.0); if (v > 1.0f) v = 1.0f; s.limbSwingAmount += (v - s.limbSwingAmount) * 0.4f; s.limbSwing += s.limbSwingAmount; }
+            { const double vx = s.x - s.prevX, vz = s.z - s.prevZ; float v = sqrtf((float)(vx * vx + vz * vz)) * 4.0f; if (v > 1.0f) v = 1.0f; s.limbSwingAmount += (v - s.limbSwingAmount) * 0.4f; s.limbSwing += s.limbSwingAmount; }
         } else {
             if (s.hs.health <= 0) {
                 s.isJumping = false; s.moveStrafing = 0.0f; s.moveForward = 0.0f; s.randomYawVelocity = 0.0f;
@@ -618,6 +625,7 @@ namespace HostileAI {
                 updateSlime(s, w, rng, pl);
             } else {
                 updateActionState(s, w, rng, pl, sink);
+                profMark(1);
                 if (!s.active) return;                                      // el creeper exploto
             }
             const bool water = AnimalAI::inWater(s, w), lava = AnimalAI::inLava(s, w);
@@ -634,6 +642,7 @@ namespace HostileAI {
             s.moveStrafing *= 0.98f; s.moveForward *= 0.98f; s.randomYawVelocity *= 0.9f;
             const float landed = AnimalAI::moveWithHeading(s, s.moveStrafing, s.moveForward, w);
             if (landed > 0.0f) { const int d = (int)ceil((double)(landed - 3.0f)); if (d > 0) AnimalAI::damage(s, d, false, 0.0, 0.0); }
+            profMark(2);
         }
 
         // EntitySlime.onUpdate: al caer se aplasta; el aplastamiento se apaga de a poco. Y el golpe al jugador (onCollideWithPlayer, solo los grandes)
@@ -653,9 +662,9 @@ namespace HostileAI {
 
         // EntityLiving.onUpdate: hacia donde mira el cuerpo
         const double vx = s.x - s.prevX, vz = s.z - s.prevZ;
-        const float moved = (float)sqrt(vx * vx + vz * vz);
+        const float moved = sqrtf((float)(vx * vx + vz * vz));
         float target = s.bodyYaw;
-        if (moved > 0.05f) target = (float)(atan2(vz, vx) * 180.0 / PI_D) - 90.0f;
+        if (moved > 0.05f) target = (float)(MobMath::atan2Deg(vz, vx)) - 90.0f;
         float d1 = (float)AnimalAI::wrap180((double)target - (double)s.bodyYaw);
         s.bodyYaw += d1 * 0.3f;
         float d2 = (float)AnimalAI::wrap180((double)s.yaw - (double)s.bodyYaw);
@@ -669,6 +678,7 @@ namespace HostileAI {
         while (s.bodyYaw - s.prevBodyYaw >= 180.0f) s.prevBodyYaw += 360.0f;
         while (s.pitch - s.prevPitch < -180.0f) s.prevPitch -= 360.0f;
         while (s.pitch - s.prevPitch >= 180.0f) s.prevPitch += 360.0f;
+        profMark(3);
     }
 
     // ---- EntityArrow.onUpdate (solo contra bloques y contra el jugador) ----
@@ -751,8 +761,8 @@ namespace HostileAI {
 
         a.x = tx; a.y = ty; a.z = tz;
         const double h = sqrt(a.mx * a.mx + a.mz * a.mz);
-        float newYaw = (float)(atan2(a.mx, a.mz) * 180.0 / PI_D);
-        float newPitch = (float)(atan2(a.my, h) * 180.0 / PI_D);
+        float newYaw = (float)(MobMath::atan2Deg(a.mx, a.mz));
+        float newPitch = (float)(MobMath::atan2Deg(a.my, h));
         while (newPitch - a.prevPitch < -180.0f) a.prevPitch -= 360.0f;
         while (newPitch - a.prevPitch >= 180.0f) a.prevPitch += 360.0f;
         while (newYaw - a.prevYaw < -180.0f) a.prevYaw -= 360.0f;

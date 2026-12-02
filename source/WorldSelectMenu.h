@@ -1,30 +1,17 @@
 #ifndef WORLDSELECTMENU_H
 #define WORLDSELECTMENU_H
 
-class WorldSelectMenu {
-public:
-    // Arma la lista de mundos existentes (huecos incluidos) y dibuja
-    // el fondo correspondiente (con o sin mundos) + el nombre inicial.
-    static void init();
+#include <nds.h>
 
-    // Llamar después de Create/Delete — rearma la lista y el fondo
-    // (puede cambiar entre "hay mundos"/"no hay mundos").
-    static void refresh();
-
-    static void selectPrevious();
-    static void selectNext();
-
-    // Número real de carpeta (worldN) actualmente seleccionado, o -1
-    // si no hay ningún mundo.
-    static int getSelectedWorldNum();
-    static int getWorldCount();
-
-    static bool isCreateTouched(int touchX, int touchY);
-    static bool isDeleteTouched(int touchX, int touchY);
-    static bool isPlayTouched(int touchX, int touchY);
-    static bool isBackTouched(int touchX, int touchY);
-    static bool isLeftArrowTouched(int touchX, int touchY);
-    static bool isRightArrowTouched(int touchX, int touchY);
-};
+// 1.1: port of GuiSelectWorld + GuiWorldSlot/GuiSlot (scrolling list), GuiYesNo (delete) and GuiRenameWorld on the bottom screen (BetaGui).
+// Stylus: touch a world to select it, touch it again within 250 ms to play, drag the list or its scroll bar.
+// Pad: up/down walk the list and the buttons, A plays the selected world / presses the button, B goes back.
+// The list (up to 100 worlds, ~4 KB) only exists while this screen is open: it is freed when update returns BACK, CREATE or PLAY.
+namespace WorldSelectMenu {
+    enum Action { NONE, BACK, CREATE, PLAY };
+    void init();                                   // reads the world list and draws the screen
+    Action update(u32 keysDown, u32 keysHeld);     // once per frame
+    int playWorldNum();                            // the worldN to start after update returned PLAY
+}
 
 #endif

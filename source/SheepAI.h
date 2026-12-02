@@ -2,6 +2,7 @@
 #define SHEEPAI_H
 
 #include <math.h>
+#include <nds/arm9/math.h>   // 1.1: sqrt64 (hardware square root) for the A*
 #include "BlockType.h"
 #include "SheepData.h"
 #include <stdlib.h>
@@ -123,14 +124,31 @@ namespace SheepAI {
         const int j0 = cellY(fmin(e.y0, e.y0 + dy)), j1 = cellY(fmax(e.y1, e.y1 + dy));
         const int k0 = (int)floor(fmin(e.z0, e.z0 + dz)), k1 = (int)floor(fmax(e.z1, e.z1 + dz));
 
-        for (int i = i0; i <= i1; i++) for (int j = j0; j <= j1; j++) for (int k = k0; k <= k1; k++)
-            if (blocking(w, i, j, k)) dy = calcY(cellBox(i, j, k), e, dy);
+        // 1.1: the swept cells are looked up once (World.getCollidingBoundingBoxes collects them once too) instead of once per axis; up to
+        // 64 cells (every mob but the ghast), the rest as before
+        bool solid[64];
+        const bool cached = (i1 - i0 + 1) * (j1 - j0 + 1) * (k1 - k0 + 1) <= 64;
+        if (cached) {
+            int b = 0;
+            for (int i = i0; i <= i1; i++) for (int j = j0; j <= j1; j++) for (int k = k0; k <= k1; k++) solid[b++] = blocking(w, i, j, k);
+        }
+        {
+            int b = 0;
+            for (int i = i0; i <= i1; i++) for (int j = j0; j <= j1; j++) for (int k = k0; k <= k1; k++, b++)
+                if (cached ? solid[b] : blocking(w, i, j, k)) dy = calcY(cellBox(i, j, k), e, dy);
+        }
         e.y0 += dy; e.y1 += dy;
-        for (int i = i0; i <= i1; i++) for (int j = j0; j <= j1; j++) for (int k = k0; k <= k1; k++)
-            if (blocking(w, i, j, k)) dx = calcX(cellBox(i, j, k), e, dx);
+        {
+            int b = 0;
+            for (int i = i0; i <= i1; i++) for (int j = j0; j <= j1; j++) for (int k = k0; k <= k1; k++, b++)
+                if (cached ? solid[b] : blocking(w, i, j, k)) dx = calcX(cellBox(i, j, k), e, dx);
+        }
         e.x0 += dx; e.x1 += dx;
-        for (int i = i0; i <= i1; i++) for (int j = j0; j <= j1; j++) for (int k = k0; k <= k1; k++)
-            if (blocking(w, i, j, k)) dz = calcZ(cellBox(i, j, k), e, dz);
+        {
+            int b = 0;
+            for (int i = i0; i <= i1; i++) for (int j = j0; j <= j1; j++) for (int k = k0; k <= k1; k++, b++)
+                if (cached ? solid[b] : blocking(w, i, j, k)) dz = calcZ(cellBox(i, j, k), e, dz);
+        }
         e.z0 += dz; e.z1 += dz;
 
         s.x = (e.x0 + e.x1) * 0.5; s.y = e.y0; s.z = (e.z0 + e.z1) * 0.5;
@@ -244,9 +262,10 @@ namespace SheepAI {
         }
         return -1;
     }
-    inline float pointDist(const PNode& a, const PNode& b) {   // PathPoint.distanceTo
-        const float dx = (float)(b.x - a.x), dy = (float)(b.y - a.y), dz = (float)(b.z - a.z);
-        return sqrtf(dx * dx + dy * dy + dz * dz);
+    inline float pointDist(const PNode& a, const PNode& b) {   // PathPoint.distanceTo (1.1: hardware square root, as AnimalAI::pointDist)
+        const int dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+        const unsigned d2 = (unsigned)(dx * dx + dy * dy + dz * dz);
+        return (float)sqrt64((long long)d2 << 24) * (1.0f / 4096.0f);
     }
 
     // Path: montículo binario por distanceToTarget

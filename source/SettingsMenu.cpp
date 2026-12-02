@@ -1,340 +1,398 @@
 #include "SettingsMenu.h"
+#include "BetaGui.h"
+#include "ScreenImage.h"
 #include "Options.h"
 #include "TextKeyboard.h"
 #include "Controls.h"
 #include "Sound.h"
-#include <stdlib.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
-static int s_selected = 0;          // 0 = back, 1 = controls, 2 = auto jump, 3 = debug large chest, 4 = chunk mode, 5 = default seed (random/custom), 6 = custom default seed, 7 = clockcompassinvupdate, 8 = particles, 9 = sound, 10 = inventoryMap
-static const int ROW_COUNT = 13;
-static const int COLUMNS = 32;      // ancho de la consola
+namespace {
 
-// "->  etiqueta                valor": flecha a la izquierda en la fila elegida, valor alineado a la derecha
-static void printRow(bool selected, const char* label, const char* value) {
-    char line[COLUMNS + 1];
-    memset(line, ' ', COLUMNS);
-    line[COLUMNS] = 0;
-    if (selected) { line[0] = '-'; line[1] = '>'; }
-    int labelLen = (int)strlen(label), valueLen = (int)strlen(value);
-    if (labelLen > COLUMNS - 4 - valueLen) labelLen = COLUMNS - 4 - valueLen;
-    memcpy(line + 3, label, labelLen);
-    memcpy(line + COLUMNS - valueLen, value, valueLen);
-    iprintf("%s\n", line);
+using namespace BetaGui;
+
+// Every button of every screen has one id
+enum {
+    DONE,
+    // Options (GuiOptions: music, sound, sensitivity, difficulty; then the submenus)
+    O_MUSIC, O_SOUND, O_SENS, O_DIFF, O_WAIT, O_AUTOJUMP, O_VIDEO, O_CONTROLS, O_GAME, O_DEBUG,
+    // Video Settings
+    V_CHUNK, V_RENDER, V_FOG, V_LOD, V_FRAME, V_GUI, V_PART,
+    // Game Settings
+    G_SEEDMODE, G_SEED, G_CLOCK, G_MAP, G_MINIMAP,
+    // Debug Options
+    D_CHEST, D_SPIKES, D_INFO, D_KEYS, D_MOBS, D_TERRAIN, D_FPS60, D_CREATIVE,
+    // Controls
+    C_MODE, C_RESET, C_ACTION,   // C_ACTION + Controls::Action
+    ID_COUNT = C_ACTION + Controls::COUNT
+};
+
+enum View { VIEW_OPTIONS, VIEW_VIDEO, VIEW_CONTROLS, VIEW_GAME, VIEW_DEBUG };
+
+const int MAX_BUTTONS = 20;
+Button s_btn[MAX_BUTTONS];
+char s_lbl[MAX_BUTTONS][32];
+Screen s_screen = {s_btn, 0, -1, BG_DIRT, nullptr, false};
+View s_view = VIEW_OPTIONS;
+int s_hint = -1;          // the option whose explanation is shown (the pad selection, or the last one touched)
+int s_dragging = -1;      // slider index followed by the stylus
+int s_listening = -1;     // Controls: the action waiting for its new button
+
+// GuiOptions.initGui: GuiSmallButton(width / 2 - 155 + i % 2 * 160, height / 6 + 24 * (i >> 1)) 150 wide; here 124 wide, 128 apart
+void add(int id, int x, int y, int w, int h, unsigned char kind = 0) {
+    const int i = s_screen.count++;
+    Button& b = s_btn[i];
+    b.id = id; b.x = (short)x; b.y = (short)y; b.w = (short)w; b.h = (short)h;
+    b.label = s_lbl[i]; b.enabled = true; b.kind = kind; b.value = 0; b.steps = 0;
+    s_lbl[i][0] = 0;
+}
+void addGrid(int id, int i, int y0, unsigned char kind = 0) { add(id, W / 2 - 126 + (i % 2) * 128, y0 + 24 * (i >> 1), 124, 20, kind); }
+void addDone() { add(DONE, W / 2 - 100, H - 28, 200, 20); }
+
+const char* onOff(bool b) { return b ? "ON" : "OFF"; }
+
+const char* actionLabel(int a) {   // key.* style names
+    static const char* const N[Controls::COUNT] = { "Forward", "Back", "Left", "Right", "Jump", "Break", "Place", "Sneak", "3rd Person",
+                                                    "Look Left", "Look Right", "Look Up", "Look Down" };
+    return N[a];
 }
 
-// Una fila por indice: el menu se desplaza como una lista (VISIBLE filas a la vez, la ventana baja o sube cuando la seleccion llega al borde)
-static const int VISIBLE = 8;
-static int s_top = 0;
-
-static void printOption(int row) {
-    const bool sel = s_selected == row;
-    switch (row) {
-        case 0: printRow(sel, "", "back"); break;
-        case 1: printRow(sel, "difficulty", (Options::get().difficulty == 0 ? "peaceful" : Options::get().difficulty == 1 ? "easy" : Options::get().difficulty == 3 ? "hard" : "normal")); break;
-        case 2: printRow(sel, "controls", Options::get().controlMode == 1 ? "xyba >" : "normal >"); break;
-        case 3: printRow(sel, "auto jump", Options::get().autoJump ? "on" : "off"); break;
-        case 4: {
-            static const char* const MODE_NAMES[3] = { "fast", "ds", "dsi" };
-            printRow(sel, "chunk mode", MODE_NAMES[Options::get().chunkMode <= 2 ? Options::get().chunkMode : 1]);
+// The text, the slider position and whether the button can be used, from the options as they are now (GameSettings.getKeyBinding)
+void refreshButton(Button& b, char* t) {
+    const Options::Data& o = Options::get();
+    const int mode = o.controlMode == 1 ? 1 : 0;
+    static const char* const DIFF[4] = { "Peaceful", "Easy", "Normal", "Hard" };
+    static const char* const VOL[6] = { "25%", "50%", "75%", "100%", "150%", "200%" };
+    static const char* const WAIT[3] = { "Fast", "Normal", "Long" };
+    static const char* const CHUNK[3] = { "Fast", "DS", "DSi" };
+    static const char* const LOD[3] = { "Blocks", "Stretched", "OFF" };
+    const int n = 32;
+    switch (b.id) {
+        case DONE: snprintf(t, n, "Done"); break;
+        case O_MUSIC:   // options.music: 0 = OFF; then the six volume steps
+            b.steps = 7;
+            b.value = o.music ? 1 + (o.musicVolume <= 5 ? o.musicVolume : 3) : 0;
+            if (b.value == 0) snprintf(t, n, "Music: OFF"); else snprintf(t, n, "Music: %s", VOL[b.value - 1]);
+            break;
+        case O_SOUND: snprintf(t, n, "Sound: %s", onOff(o.sound)); break;
+        case O_SENS: {   // options.sensitivity: *yawn* at the lowest, HYPERSPEED!!! at the highest
+            const int v = o.lookSensitivity < 1 ? 1 : o.lookSensitivity > 20 ? 20 : o.lookSensitivity;
+            b.steps = 20;
+            b.value = (short)(v - 1);
+            if (v == 1) snprintf(t, n, "Sensitivity: *yawn*");
+            else if (v == 20) snprintf(t, n, "HYPERSPEED!!!");
+            else snprintf(t, n, "Sensitivity: %d%%", v * 10);
             break;
         }
-        case 5: printRow(sel, "render", Options::get().renderQuality == 2 ? "fast" : (Options::get().renderQuality == 1 ? "balanced" : "high")); break;
-        case 6: printRow(sel, "default seed", Options::get().seedMode == 1 ? "custom" : "random"); break;
-        case 7: {
-            char seedText[16] = "";
-            if (Options::get().customSeedSet) snprintf(seedText, sizeof(seedText), "%u", Options::get().customSeed);
-            printRow(sel, "custom default seed", seedText);
+        case O_DIFF: snprintf(t, n, "Difficulty: %s", DIFF[o.difficulty & 3]); break;
+        case O_WAIT: snprintf(t, n, "Music Wait: %s", WAIT[o.musicWait <= 2 ? o.musicWait : 1]); break;
+        case O_AUTOJUMP: snprintf(t, n, "Auto Jump: %s", onOff(o.autoJump)); break;
+        case O_VIDEO: snprintf(t, n, "Video Settings..."); break;
+        case O_CONTROLS: snprintf(t, n, "Controls..."); break;
+        case O_GAME: snprintf(t, n, "Game Settings..."); break;
+        case O_DEBUG: snprintf(t, n, "Debug Options..."); break;
+        case V_CHUNK: snprintf(t, n, "Chunk Mode: %s", CHUNK[o.chunkMode <= 2 ? o.chunkMode : 1]); break;
+        case V_RENDER: snprintf(t, n, "Render: %s", o.renderQuality == 1 ? "Smart" : "Max"); break;
+        case V_FOG: snprintf(t, n, "Fog: %s", onOff(o.fog)); break;
+        case V_LOD: snprintf(t, n, "LOD Walls: %s", LOD[o.lodWalls <= 2 ? o.lodWalls : 0]); break;
+        case V_FRAME: snprintf(t, n, "Frame Rate: %s", o.fps60 ? "60 FPS" : o.frameRate30 ? "30 FPS" : "20 FPS"); b.enabled = !o.fps60; break;
+        case V_GUI: snprintf(t, n, "GUI Scale: %s", o.guiScale == 0 ? "Small" : o.guiScale == 2 ? "Normal" : o.guiScale == 3 ? "Large" : "Auto"); break;
+        case V_PART: snprintf(t, n, "Particles: %s", onOff(o.particles)); break;
+        case G_SEEDMODE: snprintf(t, n, "Default Seed: %s", o.seedMode == 1 ? "Custom" : "Random"); break;
+        case G_SEED:
+            if (o.customSeedSet) snprintf(t, n, "Custom Seed: %u", o.customSeed); else snprintf(t, n, "Custom Seed: none");
+            break;
+        case G_CLOCK: snprintf(t, n, "Live Icons: %s", onOff(o.clockCompassInvUpdate)); break;
+        case G_MAP: snprintf(t, n, "Inventory Map: %s", onOff(o.inventoryMap)); break;
+        case G_MINIMAP: snprintf(t, n, "Minimap: %s", onOff(o.minimap)); break;
+        case D_CHEST: snprintf(t, n, "Debug Chests: %s", onOff(o.debugLargeChest)); break;
+        case D_SPIKES: snprintf(t, n, "Spikes Log: %s", onOff(o.spikeLog)); break;
+        case D_INFO: snprintf(t, n, "Debug Info: %s", o.debugCoordsOnly ? "Coords" : "Full"); break;
+        case D_KEYS: snprintf(t, n, "Debug Keys: %s", onOff(o.debugScreenOptions)); break;
+        case D_MOBS: snprintf(t, n, "Old Mob Limit: %s", onOff(o.oldMobSpawnLimit)); break;
+        case D_TERRAIN: snprintf(t, n, "Old Terrain: %s", onOff(o.oldTerrainGenerator)); break;
+        case D_FPS60: snprintf(t, n, "60 FPS: %s", onOff(o.fps60)); break;
+        case D_CREATIVE: snprintf(t, n, "Pseudo-Creative: %s", onOff(o.pseudoCreative)); break;
+        case C_MODE: snprintf(t, n, "Mode: %s", mode == 1 ? "XYBA" : "Normal"); break;
+        case C_RESET: snprintf(t, n, "Reset Profile"); break;
+        default: {   // GuiControls: the key, between "> <" while it waits for the new one
+            const int a = b.id - C_ACTION;
+            const char* k = Controls::keyName(Controls::getKey(mode, (Controls::Action)a));
+            if (s_listening == a) snprintf(t, n, "> %s <", k); else snprintf(t, n, "%s", k);
             break;
         }
-        case 8: printRow(sel, "clockcompassinvupdate", Options::get().clockCompassInvUpdate ? "true" : "false"); break;
-        case 9: printRow(sel, "debug options", ">"); break;
-        case 10: printRow(sel, "particles", Options::get().particles ? "on" : "off"); break;
-        case 11: printRow(sel, "sound & music", ">"); break;
-        case 12: printRow(sel, "inventoryMap", Options::get().inventoryMap ? "true" : "false"); break;
     }
 }
 
-static void draw() {
-    if (s_selected < s_top) s_top = s_selected;
-    if (s_selected >= s_top + VISIBLE) s_top = s_selected - VISIBLE + 1;
-    if (s_top < 0) s_top = 0;
-    if (s_top > ROW_COUNT - VISIBLE) s_top = ROW_COUNT - VISIBLE;
-    consoleClear();
-    iprintf("Options\n\n");
-    iprintf("%s\n", s_top > 0 ? "                              ^" : "");
-    for (int r = s_top; r < s_top + VISIBLE && r < ROW_COUNT; r++) printOption(r);
-    iprintf("%s\n", s_top + VISIBLE < ROW_COUNT ? "                              v" : "");
-}
-
-// ---- Submenu "controls": modo (perfil), reset del perfil y un boton por accion ----
-static int s_view = 0;              // 0 = lista de opciones, 1 = submenu de controles, 2 = submenu debug options, 3 = submenu sound & music
-static int cSel = 0, cTop = 0;
-static bool cListening = false;     // esperando el boton nuevo de la accion elegida
-static const int C_ROWS = 3 + Controls::COUNT;   // 0 back, 1 controls mode, 2 reset profile, 3.. acciones
-
-static void printControlsRow(int row) {
-    const bool sel = cSel == row;
-    const int mode = Options::get().controlMode == 1 ? 1 : 0;
-    if (row == 0) printRow(sel, "", "back");
-    else if (row == 1) printRow(sel, "controls mode", mode == 1 ? "xyba" : "normal");
-    else if (row == 2) printRow(sel, "reset this profile", "A");
-    else {
-        const Controls::Action a = (Controls::Action)(row - 3);
-        printRow(sel, Controls::actionName(a), (sel && cListening) ? "press..." : Controls::keyName(Controls::getKey(mode, a)));
+// What each option does (the console menu's notes), under the buttons
+const char* hintFor(int id) {
+    switch (id) {
+        case V_CHUNK: return "Render distance: Fast 3x3 chunks,\nDS 5x5, DSi (DSi only) radius 5.\nChanges without reloading.";
+        case V_RENDER: return "Max: full chunks only.\nSmart: LOD far away,\nadapts to the frame rate.";
+        case V_LOD: return "Walls of the far terrain: blocks,\nstretched (cheaper) or off.";
+        case V_FRAME: return "3D at 30 or 20 FPS\n(the game logic is always 20 Hz).";
+        case V_GUI: return "Hearts, armor and bubbles:\n9, 12, 15 or 18 (Auto) pixels.";
+        case V_FOG: return "Fog at the edge of the\nrender distance.";
+        case G_SEEDMODE: return "Random, or the custom seed\nfor new worlds with no seed.";
+        case G_SEED: return "The seed new worlds use when\nDefault Seed is Custom.";
+        case G_CLOCK: return "Compass and clock animate in\nthe hotbar and inventory too.";
+        case G_MAP: return "New worlds start with a map\nin the last hotbar slot.";
+        case G_MINIMAP: return "The map around you in the touch\nzone. The map item stays blank.";
+        case D_CHEST: return "New worlds start with two chests\nof every block and item.";
+        case D_SPIKES: return "Slow frames (30 ms+) are saved\nto /mcdsefiles/spikes.txt";
+        case D_INFO: return "Show Console (debug menu): all the\ndata, or the coordinates only.";
+        case D_KEYS: return "On the debug screen: B day/night,\nY rain, X damage (peaceful only).";
+        case D_MOBS: return "ON: the old mob limits (twice\nas many mobs, slower).";
+        case D_TERRAIN: return "ON: NEW worlds use the old\nterrain (plateaus). Saved worlds\nkeep their own.";
+        case D_FPS60: return "3D drawn every frame when there\nis time (DSi). Chunks generate\nslower. Replaces Frame Rate.";
+        case D_CREATIVE: return "Fly (double jump), no damage,\nnothing is used up, breaking\nwithout drops, throw deletes.";
+        case C_MODE: return "Normal: touch camera.\nXYBA: camera on the buttons.";
+        default: return "";
     }
 }
 
-static void drawControls() {
-    if (cSel < cTop) cTop = cSel;
-    if (cSel >= cTop + VISIBLE) cTop = cSel - VISIBLE + 1;
-    if (cTop < 0) cTop = 0;
-    if (cTop > C_ROWS - VISIBLE) cTop = C_ROWS - VISIBLE;
-    consoleClear();
-    iprintf("Controls (%s profile)\n\n", Options::get().controlMode == 1 ? "xyba" : "normal");
-    iprintf("%s\n", cTop > 0 ? "                              ^" : "");
-    for (int r = cTop; r < cTop + VISIBLE && r < C_ROWS; r++) printControlsRow(r);
-    iprintf("%s\n", cTop + VISIBLE < C_ROWS ? "                              v" : "");
-    if (cListening) iprintf("\nPress the new button\n(touch to cancel)\n");
-    else if (cSel >= 3) iprintf("\nA: set  LEFT/RIGHT: cycle\n");
+const char* title() {
+    switch (s_view) {
+        case VIEW_VIDEO: return "Video Settings";
+        case VIEW_CONTROLS: return "Controls";
+        case VIEW_GAME: return "Game Settings";
+        case VIEW_DEBUG: return "Debug Options";
+        default: return "Options";
+    }
 }
 
-static void openControls() {
-    s_view = 1; cSel = 0; cTop = 0; cListening = false;
-    drawControls();
-}
-
-// true = volver a la lista de opciones
-static bool updateControls(u32 keysDown) {
-    const int mode = Options::get().controlMode == 1 ? 1 : 0;
-    if (cListening) {
-        u16 k;
-        if (keysDown & KEY_TOUCH) { cListening = false; drawControls(); }
-        else if (Controls::isBindable(keysDown, k)) {
-            Controls::bind(mode, (Controls::Action)(cSel - 3), k);
-            Controls::save();
-            cListening = false;
-            drawControls();
+void redraw() {
+    for (int i = 0; i < s_screen.count; i++) refreshButton(s_btn[i], s_lbl[i]);
+    if (s_screen.sel >= 0) s_hint = s_btn[s_screen.sel].id;
+    u16* fb = ScreenImage::backBuffer();
+    fillBackground(fb, BG_DIRT);
+    drawCenteredString(fb, title(), W / 2, s_view == VIEW_CONTROLS ? 4 : 8, 0xFFFFFF);
+    drawButtons(fb, s_screen);
+    if (s_view == VIEW_CONTROLS) {   // GuiControls.drawScreen: the action's name right of its key
+        for (int i = 0; i < s_screen.count; i++) {
+            const Button& b = s_btn[i];
+            if (b.id >= C_ACTION) drawString(fb, actionLabel(b.id - C_ACTION), b.x + b.w + 4, b.y + (b.h - 8) / 2, 0xFFFFFF);
         }
+    }
+    if (s_view != VIEW_OPTIONS && s_hint >= 0) {
+        const char* h = hintFor(s_hint);
+        int y = s_view == VIEW_CONTROLS ? -100 : s_view == VIEW_GAME ? 100 : 124;
+        char line[48];
+        while (*h && y > 0) {
+            int n = 0;
+            while (h[n] && h[n] != '\n' && n < 47) { line[n] = h[n]; n++; }
+            line[n] = 0;
+            drawCenteredString(fb, line, W / 2, y, 0x808080);
+            h += n;
+            if (*h == '\n') h++;
+            y += 10;
+        }
+    }
+    present();
+}
+
+void build(View v) {
+    s_view = v;
+    s_screen.count = 0;
+    s_screen.sel = -1;
+    s_hint = -1;
+    s_dragging = -1;
+    s_listening = -1;
+    if (v == VIEW_OPTIONS) {
+        addGrid(O_MUSIC, 0, 24, 2); addGrid(O_SOUND, 1, 24);
+        addGrid(O_SENS, 2, 24, 2);  addGrid(O_DIFF, 3, 24);
+        addGrid(O_WAIT, 4, 24);     addGrid(O_AUTOJUMP, 5, 24);
+        addGrid(O_VIDEO, 0, 102);   addGrid(O_CONTROLS, 1, 102);   // GuiOptions: Video Settings... and Controls... below a gap
+        addGrid(O_GAME, 2, 102);    addGrid(O_DEBUG, 3, 102);
+    } else if (v == VIEW_VIDEO) {
+        addGrid(V_CHUNK, 0, 24); addGrid(V_RENDER, 1, 24); addGrid(V_LOD, 2, 24); addGrid(V_FOG, 3, 24);
+        addGrid(V_FRAME, 4, 24); addGrid(V_GUI, 5, 24); addGrid(V_PART, 6, 24);
+    } else if (v == VIEW_GAME) {
+        addGrid(G_SEEDMODE, 0, 24); addGrid(G_SEED, 1, 24); addGrid(G_CLOCK, 2, 24); addGrid(G_MAP, 3, 24); addGrid(G_MINIMAP, 4, 24);
+    } else if (v == VIEW_DEBUG) {
+        // 1.1: no "Debug Keys" any more: day / night, rain and damage are buttons of the in-game debug menu
+        addGrid(D_CHEST, 0, 24); addGrid(D_SPIKES, 1, 24); addGrid(D_INFO, 2, 24); addGrid(D_MOBS, 3, 24);
+        addGrid(D_TERRAIN, 4, 24); addGrid(D_FPS60, 5, 24); addGrid(D_CREATIVE, 6, 24);
+    } else {   // GuiControls: two columns of a 70-wide key button with the action's name after it; here 44 wide and 16 high, 18 apart
+        add(C_MODE, W / 2 - 126, 16, 124, 18);
+        add(C_RESET, W / 2 + 2, 16, 124, 18);
+        for (int a = 0; a < Controls::COUNT; a++) add(C_ACTION + a, W / 2 - 126 + (a % 2) * 128, 38 + 18 * (a >> 1), 44, 16);
+    }
+    addDone();
+    if (s_view == VIEW_CONTROLS) s_btn[s_screen.count - 1].y = H - 24;
+    if (padMode()) s_screen.sel = 0;
+}
+
+void openView(View v, int selectId = -1) {
+    build(v);
+    if (selectId >= 0 && padMode()) for (int i = 0; i < s_screen.count; i++) if (s_btn[i].id == selectId) s_screen.sel = i;
+    redraw();
+}
+
+void cycle(int& v, int count, int dir) { v = (v + count + dir) % count; }
+
+// One step of an option: dir +1 forward (a touch, A, R), -1 back (L). Sliders clamp with L / R and wrap with A (set = -2).
+void change(int id, int dir, bool wrap) {
+    Options::Data& o = Options::get();
+    switch (id) {
+        case O_MUSIC: {
+            int v = o.music ? 1 + (o.musicVolume <= 5 ? o.musicVolume : 3) : 0;
+            v += dir;
+            if (v > 6) v = wrap ? 0 : 6;
+            if (v < 0) v = 0;
+            o.music = v > 0;
+            if (v > 0) o.musicVolume = (unsigned char)(v - 1);
+            break;
+        }
+        case O_SENS: {
+            int v = o.lookSensitivity + dir;
+            if (v > 20) v = wrap ? 1 : 20;
+            if (v < 1) v = 1;
+            o.lookSensitivity = (unsigned char)v;
+            break;
+        }
+        case O_SOUND: o.sound = !o.sound; break;
+        case O_DIFF: { int d = o.difficulty & 3; cycle(d, 4, dir); o.difficulty = (unsigned char)d; break; }
+        case O_WAIT: { int w = o.musicWait > 2 ? 1 : o.musicWait; cycle(w, 3, dir); o.musicWait = (unsigned char)w; break; }
+        case O_AUTOJUMP: o.autoJump = !o.autoJump; break;
+        case V_CHUNK: {   // fast -> ds -> dsi (dsi only on a DSi); in game it applies when the options close, without a reload
+            const int top = isDSiMode() ? 2 : 1;
+            int m = o.chunkMode > top ? top : o.chunkMode;
+            cycle(m, top + 1, dir);
+            o.chunkMode = (unsigned char)m;
+            break;
+        }
+        case V_RENDER: o.renderQuality = o.renderQuality == 1 ? 0 : 1; break;
+        case V_FOG: o.fog = !o.fog; break;
+        case V_LOD: { int w = o.lodWalls > 2 ? 0 : o.lodWalls; cycle(w, 3, dir); o.lodWalls = (unsigned char)w; break; }
+        case V_FRAME: o.frameRate30 = !o.frameRate30; break;
+        case V_GUI: {   // Small -> Normal -> Large -> Auto (values 0, 2, 3, 1: 0 and 1 keep their 1.0.x / early 1.1 meaning)
+            static const unsigned char ORDER[4] = { 0, 2, 3, 1 };
+            int k = 3;
+            for (int i = 0; i < 4; i++) if (ORDER[i] == o.guiScale) k = i;
+            cycle(k, 4, dir);
+            o.guiScale = ORDER[k];
+            break;
+        }
+        case V_PART: o.particles = !o.particles; break;
+        case G_SEEDMODE: o.seedMode = o.seedMode == 1 ? 0 : 1; break;
+        case G_CLOCK: o.clockCompassInvUpdate = !o.clockCompassInvUpdate; break;
+        case G_MAP: o.inventoryMap = !o.inventoryMap; break;
+        case G_MINIMAP: o.minimap = !o.minimap; break;
+        case D_CHEST: o.debugLargeChest = !o.debugLargeChest; break;
+        case D_SPIKES: o.spikeLog = !o.spikeLog; break;
+        case D_INFO: o.debugCoordsOnly = !o.debugCoordsOnly; break;
+        case D_KEYS: o.debugScreenOptions = !o.debugScreenOptions; break;
+        case D_MOBS: o.oldMobSpawnLimit = !o.oldMobSpawnLimit; break;
+        case D_TERRAIN: o.oldTerrainGenerator = !o.oldTerrainGenerator; break;
+        case D_FPS60: o.fps60 = !o.fps60; break;
+        case D_CREATIVE: o.pseudoCreative = !o.pseudoCreative; break;
+        case C_MODE: o.controlMode = o.controlMode == 1 ? 0 : 1; break;   // the active profile (and how the touch screen behaves)
+        default:
+            if (id >= C_ACTION) {   // L / R cycle the action's key without waiting for one
+                Controls::cycle(o.controlMode == 1 ? 1 : 0, (Controls::Action)(id - C_ACTION), dir);
+                Controls::save();
+            }
+            return;
+    }
+    Options::save();
+}
+
+// A button pressed (touch or A). true = leave the options.
+bool press(int id) {
+    s_hint = id;
+    if (id == DONE) {
+        if (s_view == VIEW_OPTIONS) return true;
+        const View from = s_view;
+        openView(VIEW_OPTIONS, from == VIEW_VIDEO ? O_VIDEO : from == VIEW_CONTROLS ? O_CONTROLS : from == VIEW_GAME ? O_GAME : O_DEBUG);
         return false;
     }
-    if (keysDown & KEY_B) return true;
-    if (keysDown & KEY_UP)   { cSel = (cSel + C_ROWS - 1) % C_ROWS; drawControls(); }
-    if (keysDown & KEY_DOWN) { cSel = (cSel + 1) % C_ROWS; drawControls(); }
-    if (keysDown & (KEY_A | KEY_LEFT | KEY_RIGHT)) {
-        if (cSel == 0) {
-            if (keysDown & KEY_A) return true;
-        } else if (cSel == 1) {
-            Options::get().controlMode = mode == 1 ? 0 : 1;   // cambia el perfil activo (y el comportamiento del touch)
-            Options::save();
-            drawControls();
-        } else if (cSel == 2) {
-            if (keysDown & KEY_A) { Controls::resetProfile(mode); Controls::save(); drawControls(); }   // solo el perfil elegido
-        } else {
-            const Controls::Action a = (Controls::Action)(cSel - 3);
-            if (keysDown & KEY_A) { cListening = true; drawControls(); }
-            else { Controls::cycle(mode, a, (keysDown & KEY_LEFT) ? -1 : 1); Controls::save(); drawControls(); }
-        }
-    }
-    return false;
-}
-
-// ---- Submenu "debug options": cofres de debug, spikes.txt, contenido de la debug screen y sus teclas ----
-static int dSel = 0;
-static const int D_ROWS = 7;   // 0 back, 1 debug large chest, 2 spike log, 3 debug screen info, 4 debug screen options, 5 old mob spawn limit, 6 old terrain generator
-
-static void drawDebug() {
-    consoleClear();
-    iprintf("Debug options\n\n");
-    for (int r = 0; r < D_ROWS; r++) {
-        const bool sel = dSel == r;
-        switch (r) {
-            case 0: printRow(sel, "", "back"); break;
-            case 1: printRow(sel, "debug large chest", Options::get().debugLargeChest ? "true" : "false"); break;
-            case 2: printRow(sel, "spikes.txt log", Options::get().spikeLog ? "on" : "off"); break;
-            case 3: printRow(sel, "debug screen info", Options::get().debugCoordsOnly ? "coords" : "full"); break;
-            case 4: printRow(sel, "debug screen options", Options::get().debugScreenOptions ? "on" : "off"); break;
-            case 5: printRow(sel, "oldmobspawnlimit", Options::get().oldMobSpawnLimit ? "true" : "false"); break;
-            case 6: printRow(sel, "oldterraingenerator", Options::get().oldTerrainGenerator ? "true" : "false"); break;
-        }
-    }
-    iprintf("\n");
-    if (dSel == 3) iprintf("full: performance + coords\ncoords: only coordinates\n");
-    else if (dSel == 4) iprintf("on: B = day/night, Y = rain,\nX = damage (peaceful only)\n");
-    else if (dSel == 2) iprintf("slow frames (30 ms+) are saved\nto /mcdsefiles/spikes.txt\n");
-    else if (dSel == 5) iprintf("true: the old mob limits (twice\nas many mobs, slower)\nfalse: half the mobs (default)\n");
-    else if (dSel == 6) iprintf("true: NEW worlds use the old\nterrain (plateaus)\nfalse: new terrain (default)\nSaved worlds keep their own\n");
-}
-
-static void openDebug() { s_view = 2; dSel = 0; drawDebug(); }
-
-// true = volver a la lista de opciones
-static bool updateDebug(u32 keysDown) {
-    if (keysDown & KEY_B) return true;
-    if (keysDown & KEY_UP)   { dSel = (dSel + D_ROWS - 1) % D_ROWS; drawDebug(); }
-    if (keysDown & KEY_DOWN) { dSel = (dSel + 1) % D_ROWS; drawDebug(); }
-    if (keysDown & (KEY_A | KEY_LEFT | KEY_RIGHT)) {
-        if (dSel == 0) {
-            if (keysDown & KEY_A) return true;
-        } else {
-            Options::Data& o = Options::get();
-            if (dSel == 1) o.debugLargeChest = !o.debugLargeChest;
-            else if (dSel == 2) o.spikeLog = !o.spikeLog;
-            else if (dSel == 3) o.debugCoordsOnly = !o.debugCoordsOnly;
-            else if (dSel == 4) o.debugScreenOptions = !o.debugScreenOptions;
-            else if (dSel == 5) o.oldMobSpawnLimit = !o.oldMobSpawnLimit;
-            else o.oldTerrainGenerator = !o.oldTerrainGenerator;
-            Options::save();
-            drawDebug();
-        }
-    }
-    return false;
-}
-
-// ---- Submenu "sound & music": efectos, musica, volumen de la musica y espera entre pistas ----
-static int sSel = 0;
-static const int SND_ROWS = 5;   // 0 back, 1 sound effects, 2 music, 3 music volume, 4 music wait
-
-static void drawSound() {
-    static const char* const VOL_NAMES[6] = { "25%", "50%", "75%", "100%", "150%", "200%" };
-    static const char* const WAIT_NAMES[3] = { "fast", "normal", "long" };
-    const Options::Data& o = Options::get();
-    consoleClear();
-    iprintf("Sound & music\n\n");
-    for (int r = 0; r < SND_ROWS; r++) {
-        const bool sel = sSel == r;
-        switch (r) {
-            case 0: printRow(sel, "", "back"); break;
-            case 1: printRow(sel, "sound effects", o.sound ? "on" : "off"); break;
-            case 2: printRow(sel, "music", o.music ? "on" : "off"); break;
-            case 3: printRow(sel, "music volume", VOL_NAMES[o.musicVolume <= 5 ? o.musicVolume : 3]); break;
-            case 4: printRow(sel, "music wait", WAIT_NAMES[o.musicWait <= 2 ? o.musicWait : 1]); break;
-        }
-    }
-    iprintf("\n");
-    if (sSel == 1) iprintf("steps, mobs, rain, clicks...\n(off also silences the music)\n");
-    else if (sSel == 2) iprintf("Beta background music\n(calm, hal, nuance, piano)\n");
-    else if (sSel == 3) iprintf("above 100%% the sound is boosted\n(loud tracks may distort)\n");
-    else if (sSel == 4) iprintf("pause before each track:\nfast: 5-15 s\nnormal: 5-10 min\nlong: 10-20 min (Beta)\n");
-}
-
-static void openSound() { s_view = 3; sSel = 0; drawSound(); }
-
-// true = volver a la lista de opciones
-static bool updateSound(u32 keysDown) {
-    if (keysDown & KEY_B) return true;
-    if (keysDown & KEY_UP)   { sSel = (sSel + SND_ROWS - 1) % SND_ROWS; drawSound(); }
-    if (keysDown & KEY_DOWN) { sSel = (sSel + 1) % SND_ROWS; drawSound(); }
-    if (keysDown & (KEY_A | KEY_LEFT | KEY_RIGHT)) {
+    if (id == O_VIDEO) { openView(VIEW_VIDEO); return false; }
+    if (id == O_CONTROLS) { openView(VIEW_CONTROLS); return false; }
+    if (id == O_GAME) { openView(VIEW_GAME); return false; }
+    if (id == O_DEBUG) { openView(VIEW_DEBUG); return false; }
+    if (id == G_SEED) {   // the numeric keyboard; empty = no custom seed
         Options::Data& o = Options::get();
-        if (sSel == 0) {
-            if (keysDown & KEY_A) return true;
-        } else {
-            const int dir = (keysDown & KEY_LEFT) ? -1 : 1;   // LEFT goes back, RIGHT and A go forward (wrapping)
-            if (sSel == 1) o.sound = !o.sound;
-            else if (sSel == 2) o.music = !o.music;
-            else if (sSel == 3) { int v = o.musicVolume > 5 ? 3 : o.musicVolume; o.musicVolume = (unsigned char)((v + 6 + dir) % 6); }
-            else { int w = o.musicWait > 2 ? 1 : o.musicWait; o.musicWait = (unsigned char)((w + 3 + dir) % 3); }
+        char buf[12] = "";
+        if (o.customSeedSet) snprintf(buf, sizeof(buf), "%u", o.customSeed);
+        if (TextKeyboard::edit("Custom default seed", buf, 9, true)) {
+            o.customSeedSet = buf[0] != 0;
+            o.customSeed = buf[0] ? (unsigned int)strtoul(buf, nullptr, 10) : 0;
             Options::save();
-            drawSound();
         }
+        redraw();
+        return false;
     }
+    if (id == C_RESET) { Controls::resetProfile(Options::get().controlMode == 1 ? 1 : 0); Controls::save(); redraw(); return false; }
+    if (id >= C_ACTION) { s_listening = id - C_ACTION; redraw(); return false; }
+    change(id, 1, true);
+    redraw();
     return false;
 }
+
+int indexOf(int id) { for (int i = 0; i < s_screen.count; i++) if (s_btn[i].id == id) return i; return -1; }
+
+void setSlider(int i, int value) {   // GuiSlider.mousePressed / mouseDragged: the option follows the stylus
+    Button& b = s_btn[i];
+    Options::Data& o = Options::get();
+    if (b.id == O_MUSIC) { o.music = value > 0; if (value > 0) o.musicVolume = (unsigned char)(value - 1); }
+    else if (b.id == O_SENS) o.lookSensitivity = (unsigned char)(value + 1);
+    Options::save();
+}
+
+}  // namespace
 
 void SettingsMenu::open() {
-    s_selected = 0;
-    s_top = 0;
-    s_view = 0;
-    cListening = false;
-    consoleDemoInit();   // consola de la pantalla de abajo
-    draw();
+    openView(VIEW_OPTIONS);
 }
 
-bool SettingsMenu::update(u32 keysDown) {
-    if (keysDown & (KEY_A | KEY_B | KEY_LEFT | KEY_RIGHT)) Sound::uiClick();   // cada cambio de opcion, submenu o volver
-
-    if (s_view == 1) {
-        if (updateControls(keysDown)) { s_view = 0; consoleDemoInit(); draw(); }
-        return false;
-    }
-    if (s_view == 2) {
-        if (updateDebug(keysDown)) { s_view = 0; consoleDemoInit(); draw(); }
-        return false;
-    }
-    if (s_view == 3) {
-        if (updateSound(keysDown)) { s_view = 0; consoleDemoInit(); draw(); }
-        return false;
-    }
-    if (keysDown & KEY_B) return true;
-
-    if (keysDown & KEY_UP)   { s_selected = (s_selected + ROW_COUNT - 1) % ROW_COUNT; draw(); }
-    if (keysDown & KEY_DOWN) { s_selected = (s_selected + 1) % ROW_COUNT; draw(); }
-
-    if (keysDown & (KEY_A | KEY_LEFT | KEY_RIGHT)) {
-        if (s_selected == 0) {
-            if (keysDown & KEY_A) return true;
-        } else if (s_selected == 1) {
-            { int d = Options::get().difficulty; d = (keysDown & KEY_LEFT) ? (d + 3) % 4 : (d + 1) % 4; Options::get().difficulty = (unsigned char)d; }
-            Options::save();
-            draw();
-        } else if (s_selected == 2) {
-            consoleDemoInit();
-            openControls();   // submenu de controles
-        } else if (s_selected == 3) {
-            Options::get().autoJump = !Options::get().autoJump;
-            Options::save();
-            draw();
-        } else if (s_selected == 9) {
-            consoleDemoInit();
-            openDebug();   // submenu debug options
-        } else if (s_selected == 10) {
-            Options::get().particles = !Options::get().particles;
-            Options::save();
-            draw();
-        } else if (s_selected == 5) {
-            { int q = Options::get().renderQuality; q = (keysDown & KEY_LEFT) ? (q + 2) % 3 : (q + 1) % 3; Options::get().renderQuality = (unsigned char)q; }
-            Options::save();
-            draw();
-        } else if (s_selected == 12) {
-            Options::get().inventoryMap = !Options::get().inventoryMap;
-            Options::save();
-            draw();
-        } else if (s_selected == 11) {
-            consoleDemoInit();
-            openSound();   // submenu sound & music
-        } else if (s_selected == 8) {
-            Options::get().clockCompassInvUpdate = !Options::get().clockCompassInvUpdate;
-            Options::save();
-            draw();
-        } else if (s_selected == 6) {
-            Options::get().seedMode = Options::get().seedMode == 1 ? 0 : 1;
-            Options::save();
-            draw();
-        } else if (s_selected == 7) {
-            if (keysDown & KEY_A) {   // A abre el teclado numerico; vacio = sin seed custom
-                char buf[12] = "";
-                if (Options::get().customSeedSet) snprintf(buf, sizeof(buf), "%u", Options::get().customSeed);
-                if (TextKeyboard::edit("Custom default seed", buf, 9, true)) {
-                    Options::get().customSeedSet = buf[0] != 0;
-                    Options::get().customSeed = buf[0] ? (unsigned int)strtoul(buf, nullptr, 10) : 0;
-                    Options::save();
-                }
-                consoleDemoInit();   // de vuelta a la lista
-                draw();
-            }
-        } else {
-            // fast -> ds -> dsi (dsi solo en una DSi); con IZQUIERDA se retrocede. Vale desde el proximo mundo que se abra.
-            const int top = isDSiMode() ? 2 : 1;
-            int m = Options::get().chunkMode;
-            if (m > top) m = top;
-            if (keysDown & KEY_LEFT) m = (m + top) % (top + 1);
-            else                     m = (m + 1) % (top + 1);
-            Options::get().chunkMode = (unsigned char)m;
-            Options::save();
-            draw();
+bool SettingsMenu::update(u32 keysDown, u32 keysHeld) {
+    if (s_listening >= 0) {   // GuiControls.keyTyped: the next button pressed is the action's new one; a touch cancels
+        u16 k;
+        if (keysDown & KEY_TOUCH) { Sound::uiClick(); s_listening = -1; redraw(); }
+        else if (Controls::isBindable(keysDown, k)) {
+            Controls::bind(Options::get().controlMode == 1 ? 1 : 0, (Controls::Action)s_listening, k);
+            Controls::save();
+            s_listening = -1;
+            redraw();
         }
+        return false;
     }
-    return false;
+    if (s_dragging >= 0) {   // a slider follows the stylus until it is lifted
+        if (!(keysHeld & KEY_TOUCH)) { s_dragging = -1; return false; }
+        touchPosition t;
+        touchRead(&t);
+        const int v = sliderValueAt(s_btn[s_dragging], t.px);
+        if (v != s_btn[s_dragging].value) { setSlider(s_dragging, v); redraw(); }
+        return false;
+    }
+    if (keysDown & KEY_B) {
+        Sound::uiClick();
+        return press(DONE);
+    }
+    if ((keysDown & (KEY_L | KEY_R)) && s_screen.sel >= 0) {   // L / R: the selected option back / forward
+        Sound::uiClick();
+        change(s_btn[s_screen.sel].id, (keysDown & KEY_L) ? -1 : 1, false);
+        redraw();
+        return false;
+    }
+    const int id = BetaGui::update(s_screen, keysDown, redraw);
+    if (id < 0) return false;
+    const int i = indexOf(id);
+    if (i >= 0 && s_btn[i].kind == 2) {
+        s_hint = id;
+        if (keysDown & KEY_TOUCH) {
+            touchPosition t;
+            touchRead(&t);
+            setSlider(i, sliderValueAt(s_btn[i], t.px));
+            s_dragging = i;
+        } else {
+            change(id, 1, true);   // A: one step up, wrapping
+        }
+        redraw();
+        return false;
+    }
+    return press(id);
 }

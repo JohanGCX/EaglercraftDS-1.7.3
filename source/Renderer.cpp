@@ -16,18 +16,29 @@ void Renderer::init() {
     glViewport(0, 0, 255, 191);
 }
 
+// 1.1: the far plane follows the render distance (40 up to the ds mode, 49 for the radius-5 dsi window)
+static float farPlane() {
+    const float f = WorldConfig::renderDistance() + 8.0f;
+    return f < 40.0f ? 40.0f : f;
+}
+
 void Renderer::setupProjection() {
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
-    const float NEAR_PLANE = 0.1f, FAR_PLANE = 40.0f;
+    const float NEAR_PLANE = 0.1f, FAR_PLANE = farPlane();
     gluPerspective(70, 256.0 / 192.0, NEAR_PLANE, FAR_PLANE);
 
     glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE | POLY_FOG);
+    setFogDistance(WorldConfig::renderDistance());
+    glFogColor(20, 20, 31, 31); // se sobreescribe cada frame en main.cpp según la hora
+    glEnable(GL_FOG);
+}
 
+void Renderer::setFogDistance(float rd) {
+    const float NEAR_PLANE = 0.1f, FAR_PLANE = farPlane();
     // La niebla sale de la distancia de render del modo (fast / ds / dsi): empieza a 60 % de la distancia y llega al maximo a 85 %,
     // asi el borde del mundo queda tapado en cualquier modo. La profundidad del hardware (15 bits) no es lineal: se calcula con la
     // misma formula de la proyeccion. 32 escalones de niebla, cada uno de (0x400 >> shift) unidades de profundidad.
-    const float rd = WorldConfig::renderDistance();
     const float F = FAR_PLANE, N = NEAR_PLANE;
     float d0 = ((F + N) / (F - N) - 2.0f * F * N / ((F - N) * (rd * 0.60f))) * 0.5f + 0.5f;
     float d1 = ((F + N) / (F - N) - 2.0f * F * N / ((F - N) * (rd * 0.85f))) * 0.5f + 0.5f;
@@ -45,7 +56,4 @@ void Renderer::setupProjection() {
         int density = (i * 127) / 31;
         glFogDensity(i, density);
     }
-
-    glFogColor(20, 20, 31, 31); // se sobreescribe cada frame en main.cpp según la hora
-    glEnable(GL_FOG);
 }

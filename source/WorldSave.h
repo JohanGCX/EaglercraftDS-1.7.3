@@ -18,6 +18,7 @@ struct WorldMetadata {
     float spawnX, spawnZ;     // punto de aparicion del mundo (a lo que apunta la brujula); agregado al final
     int spawnSet;
     int terrainGen;           // generador de terreno del mundo (0 = original, 1 = relieve normalizado); agregado al final: los mundos anteriores traen 0
+    unsigned int lastPlayed;  // 1.1: time of the last save (time(), seconds; WorldInfo.lastTimePlayed); appended: older worlds read 0 (no date)
 };
 
 class WorldSave {
@@ -37,6 +38,8 @@ public:
     // Nombre del mundo (archivo name.dat dentro de su carpeta; sin el, el mundo se llama "World N")
     static bool readWorldName(int worldNum, char* outName, int capacity);   // false si no tiene nombre propio
     static void writeActiveWorldName(const char* name);                     // en la carpeta de la sesion activa
+    static void writeWorldName(int worldNum, const char* name);             // 1.1: Rename on the world list
+    static unsigned int readLastPlayed(int worldNum);                       // 1.1: meta.dat lastPlayed, 0 if missing or older
 
     // Sesión activa: la carpeta real donde se lee/escribe AHORA MISMO
     // es .tempworld hasta el primer guardado de la sesión, y pasa a

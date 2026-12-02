@@ -1,18 +1,14 @@
 #include "StartupSplash.h"
 #include <nds.h>
-#include "eagteklogo.h"
-#include "mojanglogo.h"
+#include "ScreenImage.h"
 
 namespace {
     const int LOGO_FRAMES = 60;   // 1 segundo por logo, cambio de golpe
 
-    void showLogo(const unsigned int* bitmap, const unsigned short* pal, unsigned int palLen, bool hold) {
-        swiWaitForVBlank();   // la imagen cambia al empezar el cuadro, sin cortes a medias
-        videoSetMode(MODE_5_2D | DISPLAY_BG3_ACTIVE);
-        vramSetBankB(VRAM_B_MAIN_BG_0x06000000);
-        const int id = bgInit(3, BgType_Bmp8, BgSize_B8_256x256, 0, 0);
-        dmaCopy(pal, BG_PALETTE, palLen);
-        decompress(bitmap, bgGetGfxPtr(id), LZ77Vram);   // directo a la VRAM: la imagen no queda en la RAM
+    // 1.1: the logos come from NitroFS (graphics/nitro); presentMain8 copies the whole image right after a vblank: no black bars
+    void showLogo(const char* name, bool hold) {
+        if (!ScreenImage::load(ScreenImage::TOP, name)) return;   // no NitroFS: no logo
+        ScreenImage::presentMain8(ScreenImage::TOP);
         if (hold) for (int f = 0; f < LOGO_FRAMES; f++) swiWaitForVBlank();
     }
 }
@@ -22,12 +18,13 @@ void StartupSplash::show() {
     videoSetModeSub(MODE_0_2D);
     setBackdropColorSub(RGB15(31, 31, 31));
 
-    showLogo((const unsigned int*)eagteklogoBitmap, eagteklogoPal, eagteklogoPalLen, true);
-    showLogo((const unsigned int*)mojanglogoBitmap, mojanglogoPal, mojanglogoPalLen, true);
+    showLogo("eagteklogo", true);
+    showLogo("mojanglogo", true);
     // sin restaurar nada: el logo de Mojang y la pantalla blanca siguen ahi mientras se inicia libfat y se cargan las texturas
 }
 
 void StartupSplash::finish() {
-    setBackdropColorSub(0);
-    consoleDemoInit();   // la consola de abajo como estaba antes del splash
+    // 1.1: nothing to do. Before, this switched the bottom screen to black and to the text console for a few frames until the main
+    // menu was drawn (the black flash between the Mojang logo and the title). SubScreenMenu::init now replaces the white screen directly
+    // (its palette also replaces the white backdrop); the console was initialised at boot and is re-initialised whenever it is shown.
 }

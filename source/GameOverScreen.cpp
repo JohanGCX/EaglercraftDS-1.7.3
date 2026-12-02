@@ -1,25 +1,22 @@
 #include "GameOverScreen.h"
-#include <nds.h>
-#include "gameover.h"
+#include "BetaGui.h"
 
-static int bgId = -1;
+// GuiGameOver.initGui: Respawn at height / 4 + 72, Title menu at + 96; "Game over!" at twice the size at y 30 * 2. The red gradient of
+// the original is blended over the menu dirt (there is no world behind the bottom screen). The score line is not shown (no score here).
+static BetaGui::Button s_buttons[2] = {
+    { GameOverScreen::RESPAWN, 28, 120, 200, 20, "Respawn", true },
+    { GameOverScreen::TITLE,   28, 144, 200, 20, "Title menu", true },
+};
 
-// gameover.png tiene 58 colores: va en 8 bits con paleta y comprimido (LZ77), unos 10 KB en memoria en vez de los 96 KB del bitmap de 16 bits.
-// Se descomprime directo en la VRAM; la imagen no queda en la RAM.
+static void decorate(u16* fb) { BetaGui::drawCenteredString(fb, "Game over!", BetaGui::W / 2, 60, 0xFFFFFF, 2); }
+
+static BetaGui::Screen s_screen = { s_buttons, 2, -1, BetaGui::BG_GAME_OVER, decorate };
+
 void GameOverScreen::show() {
-    videoSetModeSub(MODE_5_2D | DISPLAY_BG3_ACTIVE);
-    vramSetBankC(VRAM_C_SUB_BG);
-    bgId = bgInitSub(3, BgType_Bmp8, BgSize_B8_256x256, 0, 0);
-
-    dmaCopy(gameoverPal, BG_PALETTE_SUB, gameoverPalLen);
-    decompress(gameoverBitmap, bgGetGfxPtr(bgId), LZ77Vram);
+    BetaGui::open(s_screen);
 }
 
-// Botones medidos en gameover.png: Respawn en y 83..104 y Title menu en y 129..150, ambos de x 51 a 202
-bool GameOverScreen::isRespawnTouched(int touchX, int touchY) {
-    return touchX >= 51 && touchX <= 202 && touchY >= 83 && touchY <= 104;
-}
-
-bool GameOverScreen::isTitleTouched(int touchX, int touchY) {
-    return touchX >= 51 && touchX <= 202 && touchY >= 129 && touchY <= 150;
+GameOverScreen::Action GameOverScreen::update(u32 keysDown) {
+    const int id = BetaGui::update(s_screen, keysDown);
+    return id < 0 ? NONE : (Action)id;
 }

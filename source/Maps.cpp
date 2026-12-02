@@ -21,10 +21,12 @@ namespace {
         bool dirty = false;
         int counter = 0;          // MapData.field_28175_g
         unsigned stamp = 0;
+        unsigned version = 0;     // 1.1: changes with every pixel change or load (MapTexture re-uploads the texture)
         u8 colors[Maps::SIZE * Maps::SIZE];
     };
     MapSlot s_slots[Maps::CACHE];
     unsigned s_stamp = 0;
+    unsigned s_version = 0;
 
     const int HEADER = 16;
     const int RECORD = HEADER + Maps::SIZE * Maps::SIZE;
@@ -86,6 +88,7 @@ namespace {
         s->dirty = false;
         s->stamp = ++s_stamp;
         if (fread(s->colors, 1, sizeof(s->colors), f) != sizeof(s->colors)) memset(s->colors, 0, sizeof(s->colors));
+        s->version = ++s_version;
         fclose(f);
         return s;
     }
@@ -150,10 +153,18 @@ int Maps::create(int centerX, int centerZ, int dimension) {
     s->id = id; s->cx = centerX; s->cz = centerZ; s->dim = dimension < 0 ? -1 : 0; s->scale = MAP_SCALE; s->counter = 0;
     memset(s->colors, 0, sizeof(s->colors));
     s->stamp = ++s_stamp;
+    s->version = ++s_version;
     writeSlot(f, *s);
     s->dirty = false;
     fclose(f);
     return id;
+}
+
+int Maps::colorIndexOf(BlockType t) { return mapColorOf(t); }
+
+unsigned Maps::version(int id) {
+    for (int i = 0; i < Maps::CACHE; i++) if (s_slots[i].id == id && id > 0) return s_slots[i].version;
+    return 0;
 }
 
 const u8* Maps::pixels(int id) {
@@ -258,7 +269,7 @@ void Maps::tick(const ChunkManager& cm, int id, float pxf, float pzf, int dimens
             prevH = h;
             if (y >= 0 && dx * dx + dy * dy < R * R && (!edge || ((x + y) & 1) != 0)) {
                 const u8 nv = (u8)(best * 4 + shade);
-                if (m->colors[x + y * SIZE] != nv) { m->colors[x + y * SIZE] = nv; m->dirty = true; }
+                if (m->colors[x + y * SIZE] != nv) { m->colors[x + y * SIZE] = nv; m->dirty = true; m->version = ++s_version; }
             }
         }
     }

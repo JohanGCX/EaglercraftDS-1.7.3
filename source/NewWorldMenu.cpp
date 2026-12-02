@@ -1,105 +1,71 @@
 #include "NewWorldMenu.h"
+#include "BetaGui.h"
 #include "TextKeyboard.h"
+#include "WorldSave.h"
 #include "Sound.h"
-#include "MenuFont.h"
 #include <nds.h>
-#include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
-#include "createWorldMenu.h"
 
-static int bgId = -1;
-static char s_name[NewWorldMenu::MAX_NAME_LEN + 1];
-static char s_seed[NewWorldMenu::MAX_SEED_DIGITS + 1];
+namespace {
 
-// Recuadros negros de createWorldMenu.png (medidos sobre la imagen) y botones de abajo
-static const int NAME_X0 = 66, NAME_X1 = 189, NAME_Y0 = 48, NAME_Y1 = 73;
-static const int SEED_X0 = 66, SEED_X1 = 189, SEED_Y0 = 105, SEED_Y1 = 130;
-static const int BTN_Y0 = 162, BTN_Y1 = 190;
+using BetaGui::W;
+using BetaGui::H;
 
-// La imagen puede salir de grit de dos formas segun su .grit: 8 bits con paleta (existe createWorldMenuPalLen) o 16 bits sin paleta
-// (como selectWorld). Este archivo vale para las dos: lo decide el preprocesador con lo que declare el .h generado.
-#ifdef createWorldMenuPalLen
-#define NWM_PALETTED 1
-#else
-#define NWM_PALETTED 0
-#endif
+char s_name[NewWorldMenu::MAX_NAME_LEN + 1];
+char s_seed[NewWorldMenu::MAX_SEED_LEN + 1];
+char s_folderLine[48];
 
-#if NWM_PALETTED
-static u8 s_white = 255, s_black = 0;
+enum { FIELD_NAME, FIELD_SEED, BTN_CREATE, BTN_CANCEL };
+// GuiCreateWorld.initGui: fields at y 60 and 116 (200 wide); its buttons (height/4 + 108 and + 132) would fall off a 192 screen, so they
+// share one row below "Leave blank for a random seed"
+BetaGui::Button s_buttons[4] = {
+    {FIELD_NAME, W / 2 - 100, 60,  200, 20, s_name,             true, 1},
+    {FIELD_SEED, W / 2 - 100, 116, 200, 20, s_seed,             true, 1},
+    {BTN_CREATE, W / 2 - 100, 160, 98,  20, "Create New World", true, 0},
+    {BTN_CANCEL, W / 2 + 2,   160, 98,  20, "Cancel",           true, 0},
+};
 
-// Indice de la paleta mas cercano a un color (la paleta de la imagen se arma con grit, sus indices no son fijos)
-static u8 nearestIndex(int r, int g, int b) {
-    const u16* pal = (const u16*)createWorldMenuPal;
-    const int n = (int)(createWorldMenuPalLen / 2);
-    int best = 0, bestD = 0x7FFFFFFF;
-    for (int i = 0; i < n; i++) {
-        const int pr = pal[i] & 31, pg = (pal[i] >> 5) & 31, pb = (pal[i] >> 10) & 31;
-        const int d = (pr - r) * (pr - r) + (pg - g) * (pg - g) + (pb - b) * (pb - b);
-        if (d < bestD) { bestD = d; best = i; }
-    }
-    return (u8)best;
-}
-#endif
-
-static void drawField(int x0, int x1, int y0, int y1, const char* text) {
-    u16* vram = (u16*)bgGetGfxPtr(bgId);
-    const int scale = text[0] ? MenuFont::scaleFor((int)strlen(text)) : 2;
-    const int ty = y0 + ((y1 - y0 + 1) - 6 * scale) / 2;
-#if NWM_PALETTED
-    MenuFont::fill8(vram, x0, y0, x1, y1, s_black);
-    if (text[0]) MenuFont::draw8(vram, text, x0 + 3, ty, scale, s_white);
-#else
-    MenuFont::fill16(vram, x0, y0, x1, y1, RGB15(0, 0, 0) | BIT(15));
-    if (text[0]) MenuFont::draw16(vram, text, x0 + 3, ty, scale, RGB15(31, 31, 31) | BIT(15));
-#endif
+void decorate(u16* fb) {   // GuiCreateWorld.drawScreen
+    BetaGui::drawCenteredString(fb, "Create New World", W / 2, H / 4 - 60 + 20, 0xFFFFFF);
+    BetaGui::drawString(fb, "World Name", W / 2 - 100, 47, 0xA0A0A0);
+    BetaGui::drawString(fb, s_folderLine, W / 2 - 100, 85, 0xA0A0A0);
+    BetaGui::drawString(fb, "Seed for the World Generator", W / 2 - 100, 104, 0xA0A0A0);
+    BetaGui::drawString(fb, "Leave blank for a random seed", W / 2 - 100, 140, 0xA0A0A0);
 }
 
-static void show() {
-    videoSetModeSub(MODE_5_2D | DISPLAY_BG3_ACTIVE);
-    vramSetBankC(VRAM_C_SUB_BG);
-#if NWM_PALETTED
-    bgId = bgInitSub(3, BgType_Bmp8, BgSize_B8_256x256, 0, 0);
-    dmaCopy(createWorldMenuPal, BG_PALETTE_SUB, createWorldMenuPalLen);
-    decompress(createWorldMenuBitmap, bgGetGfxPtr(bgId), LZ77Vram);
-    s_white = nearestIndex(31, 31, 31);
-    s_black = nearestIndex(0, 0, 0);
-#else
-    BG_PALETTE_SUB[0] = 0;   // fondo (backdrop) negro: mientras se escribe la imagen se ve negro, no el magenta del color 0 de otra paleta
-    bgId = bgInitSub(3, BgType_Bmp16, BgSize_B16_256x256, 0, 0);
-    if (createWorldMenuBitmapLen == 256 * 192 * 2) dmaCopy(createWorldMenuBitmap, bgGetGfxPtr(bgId), 256 * 192 * 2);   // sin comprimir
-    else decompress(createWorldMenuBitmap, bgGetGfxPtr(bgId), LZ77Vram);                                              // comprimida (-gzl)
-    u16* pixels = (u16*)bgGetGfxPtr(bgId);
-    for (int i = 0; i < 256 * 192; i++) pixels[i] |= BIT(15);   // como la seleccion de mundo: el bit 15 hace opacos los pixeles
-#endif
-    drawField(NAME_X0, NAME_X1, NAME_Y0, NAME_Y1, s_name);
-    drawField(SEED_X0, SEED_X1, SEED_Y0, SEED_Y1, s_seed);
+BetaGui::Screen s_screen = {s_buttons, 4, -1, BetaGui::BG_DIRT, decorate, false};
+
+void refresh() {   // keyTyped: Create is enabled while the name is not empty
+    s_buttons[BTN_CREATE].enabled = s_name[0] != 0;
+    BetaGui::show(s_screen);
 }
+
+}  // namespace
 
 void NewWorldMenu::open() {
-    s_name[0] = 0;
+    snprintf(s_name, sizeof(s_name), "New World");   // selectWorld.newWorld
     s_seed[0] = 0;
-    show();
+    // "Will be saved in:" + the folder: here the world goes to the first free worldN slot (WorldSave::beginSessionNew)
+    snprintf(s_folderLine, sizeof(s_folderLine), "Will be saved in: world%d", WorldSave::findFreeWorldSlot());
+    s_buttons[BTN_CREATE].enabled = true;
+    BetaGui::open(s_screen);
 }
 
 NewWorldMenu::Result NewWorldMenu::update(unsigned int keysDown) {
     if (keysDown & KEY_B) { Sound::uiClick(); return RES_CANCEL; }
-    if (keysDown & KEY_START) { Sound::uiClick(); return RES_CREATE; }
-    if (!(keysDown & KEY_TOUCH)) return RES_NONE;
-
-    touchPosition t;
-    touchRead(&t);
-
-    if (t.py >= BTN_Y0 && t.py <= BTN_Y1) Sound::uiClick();
-    if (t.py >= BTN_Y0 && t.py <= BTN_Y1) return (t.px < 128) ? RES_CREATE : RES_CANCEL;
-
-    if (t.px >= NAME_X0 && t.px <= NAME_X1 && t.py >= NAME_Y0 - 8 && t.py <= NAME_Y1 + 3) {
-        Sound::uiClick();
-        TextKeyboard::edit("World name", s_name, MAX_NAME_LEN, false);
-        show();
-    } else if (t.px >= SEED_X0 && t.px <= SEED_X1 && t.py >= SEED_Y0 - 8 && t.py <= SEED_Y1 + 3) {
-        Sound::uiClick();
-        TextKeyboard::edit("Seed", s_seed, MAX_SEED_DIGITS, true);
-        show();
+    if ((keysDown & KEY_START) && s_name[0]) { Sound::uiClick(); return RES_CREATE; }   // Enter = the Create button
+    const int id = BetaGui::update(s_screen, keysDown);
+    if (id == FIELD_NAME) {
+        TextKeyboard::edit("World Name", s_name, MAX_NAME_LEN, false);
+        refresh();
+    } else if (id == FIELD_SEED) {
+        TextKeyboard::edit("Seed for the World Generator", s_seed, MAX_SEED_LEN, false);
+        refresh();
+    } else if (id == BTN_CREATE) {
+        return RES_CREATE;
+    } else if (id == BTN_CANCEL) {
+        return RES_CANCEL;
     }
     return RES_NONE;
 }
@@ -108,6 +74,27 @@ const char* NewWorldMenu::getName() { return s_name; }
 
 bool NewWorldMenu::getSeed(unsigned int& outSeed) {
     if (!s_seed[0]) return false;
-    outSeed = (unsigned int)strtoul(s_seed, nullptr, 10);
+    // Long.parseLong: an optional sign then only digits (and it must fit in 64 bits); anything else is String.hashCode()
+    const char* p = s_seed;
+    const bool neg = *p == '-';
+    if (*p == '-' || *p == '+') p++;
+    bool number = *p != 0;
+    unsigned long long v = 0;
+    for (const char* q = p; *q && number; q++) {
+        if (*q < '0' || *q > '9') { number = false; break; }
+        const unsigned long long next = v * 10u + (unsigned)(*q - '0');
+        if (next / 10u != v) { number = false; break; }   // overflow
+        v = next;
+    }
+    if (number && v > (neg ? 0x8000000000000000ull : 0x7FFFFFFFFFFFFFFFull)) number = false;
+    u32 seed;
+    if (number) {
+        seed = (u32)(neg ? (0ull - v) : v);
+    } else {
+        seed = 0;
+        for (const char* q = s_seed; *q; q++) seed = seed * 31u + (unsigned char)*q;
+    }
+    if (number && v == 0) return false;   // Beta: a seed of 0 keeps the random one
+    outSeed = seed;
     return true;
 }

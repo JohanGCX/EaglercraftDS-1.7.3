@@ -1,8 +1,10 @@
 #include <nds.h>
+#include <time.h>
 #include <stdio.h>
 #include <fat.h>
 #include <filesystem.h>
 #include <math.h>
+#include "ScreenImage.h"
 #include "Renderer.h"
 #include "ChunkManager.h"
 #include "Player.h"
@@ -22,6 +24,11 @@
 #include "MobCull.h"
 #include "AnimalManager.h"
 #include "Maps.h"
+#include "MapTexture.h"
+#include "PumpkinBlur.h"
+#include "Minimap.h"
+#include "DebugMenu.h"
+#include "InfoOverlay.h"
 #include "Weather.h"
 #include "Spawners.h"
 #include "Sky.h"
@@ -81,7 +88,6 @@
 #include "Pistons.h"
 #include "Sleeping.h"
 
-constexpr bool HEALTH_DAMAGE_DEFAULT = true;   // el daño arranca activado (en el juego: consola abierta con X y B lo alterna)
 constexpr bool USE_WORLD_VIEW_BOBBING = true;  // el mismo balanceo también en la cámara del mundo
 
 // Color del fondo y de la niebla del Nether, en la escala de 5 bits de la DS (0 a 31). La Beta usa (0.2, 0.03, 0.03), o sea (6, 1, 1):
@@ -97,6 +103,9 @@ enum GameState {
     STATE_OPTIONS,
     STATE_TEXTUREPACKS
 };
+
+// 1.1: 0 = nothing pending, 1 = loading just ended (the loading screen is still shown), 2 = first frame flushed, switch to 3D at the vblank
+static int s_reveal3D = 0;
 
 static void findLandChunkOffset(unsigned int seed, int& outChunkX, int& outChunkZ) {
     Noise::setSeed(seed);
@@ -185,9 +194,17 @@ static void redstoneEnumerateMinecarts(void* user, Redstone::EntitySink sink, vo
     for (int i = 0; i < cn; i++) sink(ctx, cb[i][0], cb[i][1], cb[i][2], cb[i][3], cb[i][4], cb[i][5], false);
 }
 
+// 1.1: debug options -> pseudo-creative (Options::pseudoCreative): flying, no damage, nothing is used up (blocks, items, durability,
+// buckets, arrows), blocks break after one tick without drops, and Throw deletes the held stack
+static inline bool pseudoCreativeOn() { return Options::get().pseudoCreative; }
+
 static void throwOneFromSlot(Inventory& inventory, DroppedItem droppedItems[], int maxItems,
                               int slotIndex, Player* player, bool wholeStack = false) {
     if (inventory.isSlotEmpty(slotIndex)) return;
+    if (pseudoCreativeOn()) {   // 1.1: pseudo-creative: the stack disappears (hotbar Throw and inventory Throw alike)
+        inventory.removeFromSlot(slotIndex, inventory.getSlotCount(slotIndex));
+        return;
+    }
 
     BlockType typeToThrow = inventory.getSlotType(slotIndex);
     bool tool = hasDurability(typeToThrow);
@@ -401,6 +418,13 @@ static bool arrowHurtsPlayer(void* c, int amount, float srcX, float srcZ, bool h
 // gameTimeTicks cuenta cuadros (3 por tick de mundo). WorldProvider.calculateCelestialAngle + World.calculateSkylightSubtracted.
 static const u32 FRAMES_PER_WORLD_TICK = 3;
 static const u32 WORLD_DAY_TICKS = 24000;
+
+// Debug screen counters (1.1 phase 0): drawn 3D frames and 20 Hz logic ticks since the last print, and the peak polygon/vertex count the GPU stored
+static u32 s_dbgDraws = 0, s_dbgTicks = 0, s_dbgWindowStart = 0;
+// 1.1: the same counters for the status line written every second to spikes.txt (Prof::statLine)
+static u32 s_statDraws = 0, s_statTicks = 0, s_statStart = 0, s_statSeconds = 0;
+static int s_statPolyPeak = 0, s_statVertPeak = 0;
+static int s_dbgPolyPeak = 0, s_dbgVertPeak = 0;
 static const u32 CYCLE_TICKS = WORLD_DAY_TICKS * FRAMES_PER_WORLD_TICK;
 static const u32 DEBUG_NOON_TICKS = 6000 * FRAMES_PER_WORLD_TICK;        // para la depuracion (B): mediodia
 static const u32 DEBUG_MIDNIGHT_TICKS = 18000 * FRAMES_PER_WORLD_TICK;   // y medianoche
@@ -446,6 +470,16 @@ int main(void) {
     renderer.init();
     renderer.setupProjection();
 
+    // 1.1: libfat and NitroFS start before the logos, because every full-screen image (logos, menus, inventories) now lives in NitroFS
+    const bool fatReady = fatInitDefault();
+    const bool nitroReady = nitroFSInit(nullptr);
+    if (!nitroReady) {
+        // Without NitroFS the menus would be blank: say why and how to fix it (the game keeps going, the touch buttons still work)
+        consoleDemoInit();
+        iprintf("\x1b[2J\n NitroFS could not be opened.\n\n The menus and inventories are\n stored inside the .nds file.\n\n Start the game from a loader\n that passes the .nds path\n (TWiLight Menu++, nds-bootstrap,\n a recent flashcart kernel).\n\n Press any button to continue.");
+        do { swiWaitForVBlank(); scanKeys(); } while (!keysDown());
+    }
+
     StartupSplash::show();   // logos de Eagtek y Mojang (1 s cada uno) al arrancar, antes de cargar nada
 
     u32 gameTimeTicks = 0;
@@ -461,14 +495,14 @@ int main(void) {
     bool reloadChunkModeRequested = false;
     bool arrivalPending = false;   // al terminar de cargar el mundo nuevo, el jugador aparece en (arrivalX, arrivalZ)
     HealthState healthState;       // vida del jugador (Health.h)
-    bool healthDamageEnabled = HEALTH_DAMAGE_DEFAULT;
     bool hudHeadInWater = false;   // la cabeza bajo el agua: muestra las burbujas
     float deathCamX = 0.0f, deathCamY = 0.0f, deathCamZ = 0.0f;   // donde estaban los ojos al morir: la camara se queda ahi, fija
     float trampleWalked = 0.0f, tramplePrevX = 0.0f, tramplePrevZ = 0.0f;   // Entity.distanceWalkedModified: cada paso de mas de 1 sobre tierra de cultivo la puede pisotear
     int trampleNextStep = 1;
     bool tramplePrevValid = false;
     bool deathHandled = false;     // la muerte ya se procesó (el inventario se suelta una sola vez)
-    bool respawnPending = false;   // al terminar de cargar, el jugador aparece en el punto de aparición del mundo
+    bool respawnPending = false;
+    bool hotRespawn = false;   // 1.1: respawn on the surface without reloading the world: the chunk window just moves to the spawn point   // al terminar de cargar, el jugador aparece en el punto de aparición del mundo
     float arrivalX = 0.0f, arrivalZ = 0.0f;
 
     // Dormir (EntityPlayer.sleeping / sleepTimer / bedChunkCoordinates / playerSpawnCoordinate). Las celdas son globales (gx, gy, gz) de la mitad de la cama con el bit 8
@@ -486,6 +520,7 @@ int main(void) {
     bool controlsInverted = false;
     bool hasSavedWorld = false;
     bool consoleVisible = false;
+    bool debugMenuOpen = false;   // 1.1: the debug menu (DebugMenu) is on the bottom screen; the game keeps running
     bool autoJumpEnabled = true;
     int controlMode = 0;
     bool thirdPerson = false;     // camara en tercera persona (minibutton2), vista trasera de Beta 1.7.3
@@ -521,13 +556,13 @@ int main(void) {
     bool diagInitialized = false;
     bool selectedSlotChangedByTouch = false;
 
-    if (!fatInitDefault()) {
+    if (!fatReady) {
         iprintf("ERROR: libfat init failed\n");
     } else {
         iprintf("libfat initialized\n");
     }
-    // NitroFS: archivos metidos dentro del .nds (carpeta nitrofiles/ del repo, por ahora la musica). Si falla, la musica solo se busca en la SD
-    if (!nitroFSInit(nullptr)) iprintf("NitroFS not available\n");
+    // NitroFS (started before the logos): files packed inside the .nds (nitrofiles/: music and, since 1.1, the 2D screens)
+    if (!nitroReady) iprintf("NitroFS not available\n");
     Prof::init();
     WorldSave::ensureDirectoryStructure();
     Options::load();
@@ -562,6 +597,7 @@ int main(void) {
     SteveModel::init();
     TextureAnim::init(); // fuego y portal animados (el atlas del terreno ya está cargado)
     AnimItems::init();   // brujula y reloj animados (el atlas de items ya esta cargado)
+    Texture::initArmorData();   // 1.1: armor textures from NitroFS into RAM, before the texture pack may replace them
     TexturePack::boot();   // el texture pack elegido (terrain e items); si ya no esta o fallo, vuelve a Default
 
     Skins::boot();   // la skin elegida se escribe sobre char.png antes de subirla; si ya no esta o fallo, vuelve a Default
@@ -600,15 +636,15 @@ int main(void) {
 
     StartupSplash::finish();   // todo cargado: la pantalla de abajo vuelve a la normalidad y el menu toma las dos pantallas
     SubScreenMenu::init(WorldSave::worldSlotExists(1));
-    TopScreenMenu::init();
+    TopScreenMenu::initFromSplash();   // 1.1: Mojang logo -> panorama directly
 
     GameState state = STATE_MENU;
 
     ChunkManager* chunkManager = nullptr;
     Player* player = nullptr;
 
-    const int MAX_DROPPED_ITEMS = 48; // al morir se sueltan hasta 36 pilas del inventario de golpe
-    DroppedItem droppedItems[MAX_DROPPED_ITEMS];
+    const int MAX_DROPPED_ITEMS = 64; // al morir se sueltan hasta 36 pilas del inventario de golpe (1.1: 64, the items no longer merge on the ground)
+    static DroppedItem droppedItems[MAX_DROPPED_ITEMS];   // 1.1: static (main RAM) instead of the small main stack: 64 x 104 bytes
     RedstoneEntityCtx redstoneCtx = { &player, droppedItems, MAX_DROPPED_ITEMS };
 
     unsigned int canaryBeforeInventoryPtr = 0xFEEDFACE;
@@ -617,12 +653,21 @@ int main(void) {
 
     unsigned int entropyCounter = 0;
     int frameCounter = 0;
-    int renderFrameCounter = 0;
+    int framesSinceRender = 0;   // 1.1: vblank periods since the last drawn 3D frame (30 fps: draw every 2, 20 fps: every 3)
+    // 1.1: real-time pacing. Each loop iteration measures how many vblank periods really passed (hardware timer) instead of assuming one.
+    // frameCounter (3 per 20 Hz tick) and the world clock advance by that much, so the logic keeps 20 ticks per second even when drawing or
+    // chunk work makes an iteration long: a late tick runs in the next iteration without waiting for the vblank, and while more than one tick
+    // is late the 3D frame is skipped and the chunk work is cut (catch-up). Before, a long iteration simply made the whole game slower.
+    const u32 FRAME_TICKS = 560190;   // 33513982 / 59,8261 Hz
+    u32 paceLast = 0, paceAcc = 0;
+    bool paceInit = false;           // false: the next in-game iteration starts the clock again (world start, reload, dimension change)
+    int elapsedFrames = 0;
 
     auto startWorld = [&](bool loadExisting, int worldNum, const char* newName, bool useCustomSeed, unsigned int customSeed) {
         state = STATE_LOADING;
         TopScreenMenu::suspend();
-        LoadingScreen::show();
+        LoadingScreen::show(loadExisting ? "Loading level" : "Generating level");   // Minecraft.startWorld -> changeWorld2
+        hotRespawn = false; respawnPending = false; arrivalPending = false;   // 1.1: nothing left from the last world
 
         if (loadExisting) {
             WorldSave::beginSessionLoad(worldNum);
@@ -712,7 +757,7 @@ int main(void) {
             startChunkX = (int)floorf(loadedMeta.playerX / (float)WorldConfig::SIZE_X + 0.5f);
             startChunkZ = (int)floorf(loadedMeta.playerZ / (float)WorldConfig::SIZE_Z + 0.5f);
         }
-        chunkManager = new ChunkManager(worldSeed, startChunkX, startChunkZ);
+        ScreenImage::cacheClear(); chunkManager = new ChunkManager(worldSeed, startChunkX, startChunkZ);
         renderer.setupProjection(); glMatrixMode(GL_MODELVIEW);   // la niebla y el plano lejano dependen del modo de chunks que acaba de fijar el ChunkManager
 
         player = new Player();
@@ -734,7 +779,7 @@ HostileManager::clearWolves();
 TntManager::clear();
 Projectiles::clear(); FishingHook::clear();
 Dispenser::clearQueue();
-NoteBlocks::clearAll();
+NoteBlocks::clearAll(); Minimap::reset();
         if (hasSavedWorld) {
             char furnPath[80];
             WorldSave::getActiveFilePath("furnaces.dat", furnPath);
@@ -749,6 +794,7 @@ Weather::load();
 { char signPath[80]; WorldSave::getActiveFilePath("signs.dat", signPath); SignManager::loadFromFile(signPath); }
 { char wolfPath[80]; WorldSave::getActiveFilePath("wolves.dat", wolfPath); HostileManager::loadWolves(wolfPath); }
 { char notePath[80]; WorldSave::getActiveFilePath("notes.dat", notePath); NoteBlocks::loadFromFile(notePath); }
+{ char mmPath[80]; WorldSave::getActiveFilePath("minimap.dat", mmPath); Minimap::load(mmPath); }
         }
         if (hasSavedWorld) {
             player->x = loadedMeta.playerX;
@@ -776,8 +822,10 @@ Weather::load();
 	HandAnimations::reset(); SteveModel::reset(player ? player->yaw : 0.0f);
 
         frameCounter = 0;
+        paceInit = false;   // 1.1: the pacing clock restarts with the world
         dlMaxKB = 0;
         Prof::resetMinRam();
+        Chunk::resetGenStats();
     };
 
     // Viaje por el portal (Minecraft.usePortal): x y z se dividen por 8 al ir al Nether y se multiplican por 8 al volver; la altura no
@@ -793,7 +841,7 @@ Weather::load();
 
         state = STATE_LOADING;
         TopScreenMenu::suspend();
-        LoadingScreen::show();
+        LoadingScreen::show(reload ? "Loading level" : (newDim == -1 ? "Entering the Nether" : "Leaving the Nether"));   // Minecraft.usePortal
 
         chunkManager->saveModifiedChunks();
         char furnPath[80];
@@ -808,6 +856,7 @@ Weather::load();
 { char signPath[80]; WorldSave::getActiveFilePath("signs.dat", signPath); SignManager::saveToFile(signPath); }
 { char wolfPath[80]; WorldSave::getActiveFilePath("wolves.dat", wolfPath); HostileManager::saveWolves(wolfPath); }
 { char notePath[80]; WorldSave::getActiveFilePath("notes.dat", notePath); NoteBlocks::saveToFile(notePath); }
+{ char mmPath[80]; WorldSave::getActiveFilePath("minimap.dat", mmPath); Minimap::save(mmPath); }
 
         delete chunkManager;
         chunkManager = nullptr;
@@ -824,7 +873,7 @@ HostileManager::clearWolves();
 TntManager::clear();
 Projectiles::clear(); FishingHook::clear();
 Dispenser::clearQueue();
-NoteBlocks::clearAll();
+NoteBlocks::clearAll(); Minimap::reset();
         furnaceOpen = false;
         openFurnace = nullptr;
         chestOpen = false;
@@ -839,7 +888,7 @@ NoteBlocks::clearAll();
 
         const int cx = (int)floorf(nx / (float)WorldConfig::SIZE_X + 0.5f);
         const int cz = (int)floorf(nz / (float)WorldConfig::SIZE_Z + 0.5f);
-        chunkManager = new ChunkManager(seed, cx, cz);
+        ScreenImage::cacheClear(); chunkManager = new ChunkManager(seed, cx, cz);
         renderer.setupProjection(); glMatrixMode(GL_MODELVIEW);   // la niebla y el plano lejano dependen del modo de chunks que acaba de fijar el ChunkManager
 
         WorldSave::getActiveFilePath("furnaces.dat", furnPath);
@@ -853,6 +902,7 @@ Weather::load();
 { char signPath[80]; WorldSave::getActiveFilePath("signs.dat", signPath); SignManager::loadFromFile(signPath); }
 { char wolfPath[80]; WorldSave::getActiveFilePath("wolves.dat", wolfPath); HostileManager::loadWolves(wolfPath); }
 { char notePath[80]; WorldSave::getActiveFilePath("notes.dat", notePath); NoteBlocks::loadFromFile(notePath); }
+{ char mmPath[80]; WorldSave::getActiveFilePath("minimap.dat", mmPath); Minimap::load(mmPath); }
 
         player->x = nx;
         player->z = nz;
@@ -866,6 +916,7 @@ Weather::load();
         HandAnimations::reset(); SteveModel::reset(player ? player->yaw : 0.0f);
         lastSkylightStep = -1;
         frameCounter = 0;
+        paceInit = false;   // 1.1: the pacing clock restarts with the world
     };
 
     // Minecraft.respawn: si el mundo no permite reaparecer (el Nether) el jugador pasa primero a la superficie; luego aparece en el punto de aparición
@@ -874,7 +925,43 @@ Weather::load();
         const unsigned int seed = chunkManager->getSeed();
         state = STATE_LOADING;
         TopScreenMenu::suspend();
-        LoadingScreen::show();
+        LoadingScreen::show("Respawning");   // Minecraft.respawn
+
+        if (currentDimension == 0) {
+            // 1.1: dying on the surface, the world stays as it is (Minecraft.respawn in the same dimension): nothing is saved, deleted or
+            // read again. The player goes to the spawn chunk (or the bed's), the chunk window follows it, and the game waits only for the
+            // 3 x 3 chunks around it (often already loaded: then the respawn is immediate). Mobs, drops, machines keep running.
+            int startChunkX, startChunkZ;
+            findLandChunkOffset(seed, startChunkX, startChunkZ);
+            respawnAtBed = false;
+            if (bedSpawnSet) {
+                startChunkX = (int)floorf((float)bedSpawnGx / (float)WorldConfig::SIZE_X);
+                startChunkZ = (int)floorf((float)bedSpawnGz / (float)WorldConfig::SIZE_Z);
+                respawnAtBed = true;
+            }
+            furnaceOpen = false; openFurnace = nullptr; chestOpen = false;
+            miningChunk = nullptr;
+            miningDamage = 0.0f; miningHitWait = 0;
+            delete player;
+            player = new Player();
+            player->x = (float)(startChunkX * WorldConfig::SIZE_X) + 0.5f;   // the middle of the chunk (worldToChunkCoord: floor((x + 4) / 8))
+            player->z = (float)(startChunkZ * WorldConfig::SIZE_Z) + 0.5f;
+            player->y = 100.0f;
+            healthState = HealthState();
+            sleeping = false; sleepTimer = 0;
+            deathHandled = false;
+            respawnPending = true;
+            hotRespawn = true;
+            timeInPortal = 0.0f;
+            timeUntilPortal = 20;
+            inPortalFlag = false;
+            arrivalPending = false;
+            HandAnimations::reset(); SteveModel::reset(player->yaw);
+            lastSkylightStep = -1;
+            frameCounter = 0;
+            paceInit = false;
+            return;
+        }
 
         chunkManager->saveModifiedChunks();
         char furnPath[80];
@@ -889,6 +976,7 @@ Weather::load();
 { char signPath[80]; WorldSave::getActiveFilePath("signs.dat", signPath); SignManager::saveToFile(signPath); }
 { char wolfPath[80]; WorldSave::getActiveFilePath("wolves.dat", wolfPath); HostileManager::saveWolves(wolfPath); }
 { char notePath[80]; WorldSave::getActiveFilePath("notes.dat", notePath); NoteBlocks::saveToFile(notePath); }
+{ char mmPath[80]; WorldSave::getActiveFilePath("minimap.dat", mmPath); Minimap::save(mmPath); }
 
         delete chunkManager;
         chunkManager = nullptr;
@@ -906,7 +994,7 @@ HostileManager::clearWolves();
 TntManager::clear();
 Projectiles::clear(); FishingHook::clear();
 Dispenser::clearQueue();
-NoteBlocks::clearAll();
+NoteBlocks::clearAll(); Minimap::reset();
         furnaceOpen = false;
         openFurnace = nullptr;
         chestOpen = false;
@@ -927,7 +1015,7 @@ NoteBlocks::clearAll();
             startChunkZ = (int)floorf((float)bedSpawnGz / (float)WorldConfig::SIZE_Z);
             respawnAtBed = true;
         }
-        chunkManager = new ChunkManager(seed, startChunkX, startChunkZ);
+        ScreenImage::cacheClear(); chunkManager = new ChunkManager(seed, startChunkX, startChunkZ);
         renderer.setupProjection(); glMatrixMode(GL_MODELVIEW);   // la niebla y el plano lejano dependen del modo de chunks que acaba de fijar el ChunkManager
 
         WorldSave::getActiveFilePath("furnaces.dat", furnPath);
@@ -941,6 +1029,7 @@ Weather::load();
 { char signPath[80]; WorldSave::getActiveFilePath("signs.dat", signPath); SignManager::loadFromFile(signPath); }
 { char wolfPath[80]; WorldSave::getActiveFilePath("wolves.dat", wolfPath); HostileManager::loadWolves(wolfPath); }
 { char notePath[80]; WorldSave::getActiveFilePath("notes.dat", notePath); NoteBlocks::loadFromFile(notePath); }
+{ char mmPath[80]; WorldSave::getActiveFilePath("minimap.dat", mmPath); Minimap::load(mmPath); }
 
         delete player;
         player = new Player();       // cuerpo entero otra vez, quieto; el inventario sigue siendo el que quedó tras soltarlo todo
@@ -955,6 +1044,7 @@ Weather::load();
         HandAnimations::reset(); SteveModel::reset(player ? player->yaw : 0.0f);
         lastSkylightStep = -1;
         frameCounter = 0;
+        paceInit = false;   // 1.1: the pacing clock restarts with the world
     };
 
     // Bloque en una celda global (STONE si el chunk no está cargado)
@@ -1166,7 +1256,7 @@ Weather::load();
             if (freeIdx == -1) break;
             int piece = tool ? 1 : (10 + rand() % 21);
             if (piece > left) piece = left;
-            if (tool) droppedItems[freeIdx].spawn(bx, by, bz, type, true, 0.0f, 0.1f, 0.0f, durability);
+            if (tool) { droppedItems[freeIdx].spawn(bx, by, bz, type, true, 0.0f, 0.1f, 0.0f, durability); droppedItems[freeIdx].setPickupDelay(10); }   // 1.1: not a player throw
             else      droppedItems[freeIdx].spawn(bx, by, bz, type, false, 0.0f, 0.0f, 0.0f, -1, piece);
             left -= piece;
         }
@@ -1211,24 +1301,18 @@ Weather::load();
 
         if (state == STATE_MENU) {
             TopScreenMenu::tick();
-            touchPosition menuTouch;
-            touchRead(&menuTouch);
-            bool menuTouching = (keys_down & KEY_TOUCH) != 0;
-
-            if (menuTouching && SubScreenMenu::isNewLoadTouched(menuTouch.px, menuTouch.py)) {
-                Sound::uiClick();
+            // 1.1: GuiMainMenu (BetaGui): touch or D-pad + A; the click sound is played by the menu
+            const SubScreenMenu::Action ma = SubScreenMenu::update(keys_down);
+            if (ma == SubScreenMenu::SINGLEPLAYER) {
                 state = STATE_WORLD_SELECT;
                 WorldSelectMenu::init();
-            } else if (menuTouching && SubScreenMenu::isOptionsTouched(menuTouch.px, menuTouch.py)) {
-                Sound::uiClick();
+            } else if (ma == SubScreenMenu::OPTIONS) {
                 state = STATE_OPTIONS;
                 SettingsMenu::open();
-            } else if (menuTouching && SubScreenMenu::isTexturePacksTouched(menuTouch.px, menuTouch.py)) {
-                Sound::uiClick();
+            } else if (ma == SubScreenMenu::TEXTURE_PACKS) {
                 state = STATE_TEXTUREPACKS;
                 TexturePackMenu::open(false);
-            } else if (menuTouching && SubScreenMenu::isSkinsTouched(menuTouch.px, menuTouch.py)) {
-                Sound::uiClick();
+            } else if (ma == SubScreenMenu::SKINS) {
                 state = STATE_TEXTUREPACKS;   // el mismo menu de lista, con las skins
                 TexturePackMenu::open(true);
             }
@@ -1239,7 +1323,7 @@ Weather::load();
 
         if (state == STATE_TEXTUREPACKS) {
             TopScreenMenu::tick();
-            if (TexturePackMenu::update(keys_down)) {
+            if (TexturePackMenu::update(keys_down, keys_held)) {
                 state = STATE_MENU;
                 SubScreenMenu::init(WorldSave::worldSlotExists(1));
             }
@@ -1250,7 +1334,7 @@ Weather::load();
 
         if (state == STATE_OPTIONS) {
             TopScreenMenu::tick();
-            if (SettingsMenu::update(keys_down)) {
+            if (SettingsMenu::update(keys_down, keys_held)) {
                 autoJumpEnabled = Options::get().autoJump;
                 controlMode = Options::get().controlMode;
                 state = STATE_MENU;
@@ -1263,37 +1347,18 @@ Weather::load();
 
         if (state == STATE_WORLD_SELECT) {
             TopScreenMenu::tick();
-            bool wsTouchDown = (keys_down & KEY_TOUCH) != 0;
-
-            if (wsTouchDown) {
-                touchPosition wsTouch;
-                touchRead(&wsTouch);
-
-                if (WorldSelectMenu::isLeftArrowTouched(wsTouch.px, wsTouch.py)) { Sound::uiClick();
-                    WorldSelectMenu::selectPrevious();
-                } else if (WorldSelectMenu::isRightArrowTouched(wsTouch.px, wsTouch.py)) { Sound::uiClick();
-                    WorldSelectMenu::selectNext();
-                } else if (WorldSelectMenu::isBackTouched(wsTouch.px, wsTouch.py)) { Sound::uiClick();
-                    state = STATE_MENU;
-                    SubScreenMenu::init(WorldSave::worldSlotExists(1));
-                    TopScreenMenu::init();
-                } else if (WorldSelectMenu::isDeleteTouched(wsTouch.px, wsTouch.py)) { Sound::uiClick();
-                    int selected = WorldSelectMenu::getSelectedWorldNum();
-                    if (selected > 0) {
-                        char worldPath[64];
-                        WorldSave::getWorldFolderPath(selected, worldPath);
-                        WorldSave::deleteWorld(worldPath);
-                        WorldSelectMenu::refresh();
-                    }
-                } else if (WorldSelectMenu::isCreateTouched(wsTouch.px, wsTouch.py)) { Sound::uiClick();
-                    state = STATE_CREATE_WORLD;
-                    NewWorldMenu::open();
-                } else if (WorldSelectMenu::isPlayTouched(wsTouch.px, wsTouch.py)) { Sound::uiClick();
-                    int selected = WorldSelectMenu::getSelectedWorldNum();
-                    if (selected > 0) {
-                        startWorld(true, selected, nullptr, false, 0);
-                    }
-                }
+            // 1.1: GuiSelectWorld (BetaGui); delete and rename are handled inside, the click sounds too
+            const WorldSelectMenu::Action wa = WorldSelectMenu::update(keys_down, keys_held);
+            if (wa == WorldSelectMenu::BACK) {
+                state = STATE_MENU;
+                SubScreenMenu::init(WorldSave::worldSlotExists(1));
+                TopScreenMenu::init();
+            } else if (wa == WorldSelectMenu::CREATE) {
+                state = STATE_CREATE_WORLD;
+                NewWorldMenu::open();
+            } else if (wa == WorldSelectMenu::PLAY) {
+                const int selected = WorldSelectMenu::playWorldNum();
+                if (selected > 0) startWorld(true, selected, nullptr, false, 0);
             }
 
             swiWaitForVBlank();
@@ -1322,10 +1387,18 @@ Weather::load();
 
         if (state == STATE_LOADING) {
             Governor::setEnabled(false);       // cargando: lo que importa es terminar
-            Chunk::setBudgetPercent(100);
-            chunkManager->update(player->x, player->z);
+            Chunk::setBudgetPercent(200);   // 1.1: doubled slices (more steps and chunks per update, less per-call overhead)
+            // 1.1: the loading screen is static, so instead of one ~6 ms update per vblank (a third of the CPU) keep working until ~15 ms of
+            // this frame are used. Each update() starts its own heavy-work budget, so the chunks get the same slices, just more per frame.
+            {
+                const u32 loadStart = Prof::now();
+                do {
+                    chunkManager->update(player->x, player->z);
+                } while (!(hotRespawn ? chunkManager->isNearComplete(1) : chunkManager->isGenerationComplete()) && Prof::now() - loadStart < 33514u * 30);   // 1.1: ~2 vblanks of work per wait (was 15 ms)
+                LoadingScreen::progress(hotRespawn ? chunkManager->loadPercent(1) : chunkManager->loadPercent());   // 1.1: the "Building terrain" bar
+            }
 
-            if (chunkManager->isGenerationComplete()) {
+            if (hotRespawn ? chunkManager->isNearComplete(1) : chunkManager->isGenerationComplete()) {
                 if (arrivalPending) {
                     // Llegada por un portal (Teleporter): el portal más cercano en los chunks cargados o, si no hay, uno nuevo
                     arrivalPending = false;
@@ -1423,18 +1496,24 @@ Weather::load();
                         }
                     }
                 }
+        if (!hotRespawn) {   // 1.1: a hot respawn keeps the world as it was: no full face recalculation, mobs, pistons and redstone keep going
 		chunkManager->forceFullRecalculation();
         if (!keepEntitiesOnLoad) SheepManager::clear((unsigned int)chunkManager->getSeed() ^ (unsigned int)gameTimeTicks);   // sin ovejas al entrar; aparecen solas
-        keepEntitiesOnLoad = false;
         Pistons::reset();
         Redstone::reset();                                                                         // sin ticks de redstone pendientes del mundo anterior
+        }
+        keepEntitiesOnLoad = false;
+        hotRespawn = false;
         Redstone::setEntityEnumerator(redstoneEnumerateEntities, &redstoneCtx);
         Redstone::setMinecartEnumerator(redstoneEnumerateMinecarts, nullptr);
         SheepManager::setActive(currentDimension == 0);                                            // ninguna en el Nether
 
                 state = STATE_PLAYING;
 
-                videoSetMode(MODE_0_3D);
+                // 1.1: the loading screen stays up until the first 3D image is ready: switching to 3D here showed for one frame whatever the
+                // 3D engine held (black bars). The mode changes in the vblank after the first glFlush (see s_reveal3D).
+                s_reveal3D = 1;
+                debugMenuOpen = false; HotbarIcons::setSuppressed(false);
                 if (consoleVisible) { consoleDemoInit(); } else { HotbarIcons::render(*inventory, selectedSlot); } // antes: GameplayHotbar::show();
                 consoleVisible = false;;
             }
@@ -1446,11 +1525,10 @@ Weather::load();
         // --- STATE_PLAYING ---
         // Game Over (GuiGameOver): Respawn reaparece; Title menu sale al menú sin guardar, con lo que el mundo vuelve a antes de morir
         bool titleMenuRequested = false;
-        if (healthState.dead && (keys_down & KEY_TOUCH)) {
-            touchPosition goTouch;
-            touchRead(&goTouch);
-            if (GameOverScreen::isRespawnTouched(goTouch.px, goTouch.py)) { Sound::uiClick(); respawnPlayer(); continue; }
-            if (GameOverScreen::isTitleTouched(goTouch.px, goTouch.py)) { Sound::uiClick(); titleMenuRequested = true; }
+        if (healthState.dead && (keys_down & (KEY_TOUCH | KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT | KEY_A))) {
+            const GameOverScreen::Action ga = GameOverScreen::update(keys_down);   // 1.1: GuiGameOver (BetaGui), touch or D-pad + A
+            if (ga == GameOverScreen::RESPAWN) { respawnPlayer(); continue; }
+            if (ga == GameOverScreen::TITLE) titleMenuRequested = true;
         }
         static bool touchSuppressed = false;   // el toque que abre o cierra la debug screen no debe hacer nada mas hasta soltar
         if (!(keys_held & KEY_TOUCH)) touchSuppressed = false;
@@ -1460,28 +1538,50 @@ Weather::load();
             touchPosition pTouch;
             touchRead(&pTouch);
             const bool canPause = !inventoryOpen && !craftingOpen && !furnaceOpen && !chestOpen;
-            // Debug screen: minibutton3 la abre; con ella abierta, tocar cualquier parte de la pantalla la cierra
+            // 1.1: minibutton3 opens the debug menu (the game keeps running); its Show Console opens the debug screen, and with that open,
+            // touching anywhere closes it and goes back to the hotbar
+            if (healthState.dead && debugMenuOpen) { debugMenuOpen = false; HotbarIcons::setSuppressed(false); }
+            const DebugMenu::State dbgState = { currentDimension == 0, Weather::rainingFlag(), computeNightFactor(gameTimeTicks) > 0.5f };
             if (!paused && !healthState.dead && (keys_down & KEY_TOUCH)) {
                 if (consoleVisible) {
                     consoleVisible = false;
                     GameplayHotbar::invalidate();   // render() recrea el fondo de la hotbar en la pantalla de abajo; la de arriba no se toca
                     HotbarIcons::render(*inventory, selectedSlot);
                     touchSuppressed = true;
-                } else if (canPause && GameplayHotbar::isMiniButton3Touched(pTouch.px, pTouch.py)) {
+                } else if (!debugMenuOpen && canPause && GameplayHotbar::isMiniButton3Touched(pTouch.px, pTouch.py)) {
                     Sound::uiClick();
-                    consoleVisible = true;
-                    Prof::flushSpikes();   // al abrir la consola (un momento quieto) se guardan los picos anotados
-                    consoleDemoInit();
+                    debugMenuOpen = true;
+                    HotbarIcons::setSuppressed(true);
+                    DebugMenu::open(dbgState);
                     touchSuppressed = true;
+                } else if (debugMenuOpen && !touchSuppressed) {
+                    const DebugMenu::Action da = DebugMenu::update(keys_down, dbgState);
+                    if (da == DebugMenu::TOGGLE_RAIN) Weather::setRain(!Weather::rainingFlag());
+                    else if (da == DebugMenu::TOGGLE_TIME) gameTimeTicks = dbgState.night ? DEBUG_NOON_TICKS : DEBUG_MIDNIGHT_TICKS;   // noon / midnight
+                    else if (da == DebugMenu::CLOSE || da == DebugMenu::SHOW_CONSOLE) {
+                        debugMenuOpen = false;
+                        HotbarIcons::setSuppressed(false);
+                        if (da == DebugMenu::SHOW_CONSOLE) {
+                            consoleVisible = true;
+                            Prof::flushSpikes();   // al abrir la consola (un momento quieto) se guardan los picos anotados
+                            consoleDemoInit();
+                        } else {
+                            GameplayHotbar::invalidate();
+                            HotbarIcons::render(*inventory, selectedSlot);
+                        }
+                    }
+                    if (da != DebugMenu::NONE) touchSuppressed = true;
                 }
+            } else if (debugMenuOpen && !paused && !healthState.dead) {
+                DebugMenu::update(0, dbgState);   // the rain started or stopped on its own, the day turned to night...: the labels follow
             }
-            if ((keys_down & KEY_TOUCH) && !paused && !healthState.dead && canPause && !consoleVisible && !touchSuppressed &&
+            if ((keys_down & KEY_TOUCH) && !paused && !healthState.dead && canPause && !consoleVisible && !debugMenuOpen && !touchSuppressed &&
                 GameplayHotbar::isMiniButton2Touched(pTouch.px, pTouch.py)) {
                 thirdPerson = !thirdPerson;   // minibutton2: tercera persona
                 Sound::uiClick();
             }
-            const bool miniPause = (keys_down & KEY_TOUCH) && !paused && !touchSuppressed && GameplayHotbar::isMiniButton1Touched(pTouch.px, pTouch.py);
-            const bool closeNow = paused && pauseView == 1 && (keys_down & KEY_START);
+            const bool miniPause = (keys_down & KEY_TOUCH) && !paused && !touchSuppressed && !debugMenuOpen && GameplayHotbar::isMiniButton1Touched(pTouch.px, pTouch.py);
+            const bool closeNow = paused && pauseView == 1 && (keys_down & (KEY_START | KEY_B));   // 1.1: B closes it too (Esc in the Beta)
             auto closePause = [&]() {
                 paused = false; pauseView = 0;
                 if (consoleVisible) { consoleDemoInit(); }
@@ -1494,21 +1594,21 @@ Weather::load();
                 // The debug screen and the pause menu share the bottom screen: with the debug screen open, its print every 30 frames (and every
                 // consoleDemoInit while it is "visible") wrote over the pause image and the Options list, so the menu looked frozen. Pausing closes it.
                 consoleVisible = false;
+                if (debugMenuOpen) { debugMenuOpen = false; HotbarIcons::setSuppressed(false); }   // the pause menu takes the bottom screen
                 paused = true; pauseView = 1;
                 Sound::uiClick();
                 PauseScreen::show();
             } else if (closeNow) {
                 Sound::uiClick();
                 closePause();
-            } else if (paused && pauseView == 1 && (keys_down & KEY_TOUCH)) {
-                PauseScreen::Button pb = PauseScreen::touched(pTouch.px, pTouch.py);
-                if (pb != PauseScreen::BTN_NONE) Sound::uiClick();
+            } else if (paused && pauseView == 1 && keys_down) {
+                const PauseScreen::Button pb = PauseScreen::update(keys_down);   // 1.1: GuiIngameMenu (BetaGui), touch or D-pad + A; plays the click
                 if (pb == PauseScreen::BTN_BACK) closePause();
                 else if (pb == PauseScreen::BTN_OPTIONS) { pauseView = 2; chunkModeAtOptions = Options::get().chunkMode; SettingsMenu::open(); }
                 else if (pb == PauseScreen::BTN_SAVE) saveRequested = true;
                 else if (pb == PauseScreen::BTN_QUIT) quitRequested = true;
             } else if (paused && pauseView == 2) {
-                if (SettingsMenu::update(keys_down)) {
+                if (SettingsMenu::update(keys_down, keys_held)) {
                     autoJumpEnabled = Options::get().autoJump;
                     controlMode = Options::get().controlMode;
                     if (Options::get().chunkMode != chunkModeAtOptions) reloadChunkModeRequested = true;   // se aplica al instante: se recarga el mundo con el modo nuevo
@@ -1518,10 +1618,11 @@ Weather::load();
             }
         }
         if (reloadChunkModeRequested && !quitRequested && !titleMenuRequested) {
+            // 1.1: the chunk mode changes without reloading the world (ChunkManager::setChunkMode): the window grows or shrinks around the
+            // player, the projection and the fog follow the new render distance. The game stays paused in the menu as before.
             reloadChunkModeRequested = false;
-            paused = false; pauseView = 0;
-            changeDimension(true);
-            continue;
+            chunkManager->setChunkMode(Options::get().chunkMode);
+            renderer.setupProjection(); glMatrixMode(GL_MODELVIEW);
         }
         if (quitRequested || titleMenuRequested) {
             quitRequested = false; paused = false; pauseView = 0;
@@ -1543,13 +1644,36 @@ Weather::load();
             continue;
         }
 
-        Governor::setEnabled(true);
-        Chunk::setBudgetPercent(Governor::budgetPercent());   // si el cuadro anterior se pasó, los presupuestos se recortan
+        {   // 1.1: real-time pacing (see paceInit)
+            const u32 nowT = Prof::now();
+            if (!paceInit) { paceInit = true; paceLast = nowT; paceAcc = FRAME_TICKS; }
+            paceAcc += nowT - paceLast;
+            paceLast = nowT;
+            elapsedFrames = (int)(paceAcc / FRAME_TICKS);
+            paceAcc -= (u32)elapsedFrames * FRAME_TICKS;
+            if (elapsedFrames > 6) elapsedFrames = 6;   // a long stall (a save, a menu) is not caught up: the game just goes on
+            if (!paused) frameCounter += elapsedFrames;
+            if (frameCounter > 9) frameCounter = 9;      // at most 3 ticks behind
+            framesSinceRender += elapsedFrames;
+        }
+        const bool catchUp = frameCounter >= 6;         // more than one 20 Hz tick late: no 3D frame and little chunk work this iteration
+        // 1.1: the chunk budgets follow what this iteration will do (it is known now): an iteration that neither draws nor runs a tick has
+        // most of its vblank period free and gets twice the time; one that does both gets half. Replaces the Governor, which cut the budget
+        // after every drawn frame at 30 fps (those normally take 20+ ms) and so halved world generation.
+        // 1.1: at 30 fps, while a chunk next to the player (the 3 x 3 around it) cannot be drawn yet, the 3D drops to 20 fps: the third of
+        // the drawing time it saves goes to world generation, so the holes close sooner. Back to 30 as soon as the 3 x 3 is complete.
+        // 1.1: debug option 60 fps: every vblank (every 2 while chunks next to the player are still missing)
+        const int renderIntervalNow = Options::get().fps60 ? (chunkManager->nearChunksPending() ? 2 : 1)
+                                    : (Options::get().frameRate30 && !chunkManager->nearChunksPending()) ? 2 : 3;
+        const bool willRender = (framesSinceRender >= renderIntervalNow && !catchUp) || framesSinceRender >= 6;
+        const bool willTick = !paused && frameCounter >= 3;
+        Governor::setEnabled(false);
+        Chunk::setBudgetPercent(catchUp ? 25 : (willRender && willTick) ? 50 : (willRender || willTick) ? 100 : 200);
         { PROF(Prof::UPDATE); chunkManager->update(player->x, player->z); }
 
         touchPosition touchXY;
         touchRead(&touchXY);
-        bool touching = !healthState.dead && !paused && !touchSuppressed && !consoleVisible && (keys_held & KEY_TOUCH) != 0; // muerto: la pantalla de abajo es la de Game Over
+        bool touching = !healthState.dead && !paused && !touchSuppressed && !consoleVisible && !debugMenuOpen && (keys_held & KEY_TOUCH) != 0; // muerto: la pantalla de abajo es la de Game Over
 
         // Un toque que empezo en la zona de camara y se arrastra sobre un boton no lo activa (igual que los minibotones, que solo cuentan al tocar)
         static bool camDragTouch = false;
@@ -1757,24 +1881,12 @@ Weather::load();
             player->setSneak(!player->isSneaking());   // el boton de agacharse del perfil alterna (en xyba va sin asignar: se agacha con el boton tactil)
         }
 
-        // Depuración: con la consola abierta y controles normales, B alterna dia / noche al instante (para probar los mobs hostiles).
-        // Noche = medianoche; dia = mediodia.
-        if (!uiBlocking && consoleVisible && Options::get().debugScreenOptions && (keys_down & KEY_B)) {
-            const bool isNight = computeNightFactor(gameTimeTicks) > 0.5f;
-            gameTimeTicks = isNight ? DEBUG_NOON_TICKS : DEBUG_MIDNIGHT_TICKS;
-        }
-
-        // Depuración: con la consola abierta y controles normales, Y alterna tormenta / despejado al instante (para probar el clima)
-        if (!uiBlocking && consoleVisible && Options::get().debugScreenOptions && (keys_down & KEY_Y)) Weather::debugToggle();
-
         if (!uiBlockingBase && !consoleVisible && (keys_down & Controls::key(Controls::THIRD_PERSON))) {
             thirdPerson = !thirdPerson;   // en modo normal, Y alterna la tercera persona (tirar un objeto: boton Throw)
         }
 
-        // Depuración: con la consola abierta, X (en cualquier modo de controles) enciende o apaga el daño. La barra y la regeneración siguen igual.
-        if (!uiBlocking && consoleVisible && Options::get().debugScreenOptions && Options::get().difficulty == 0 && (keys_down & KEY_X)) {
-            healthDamageEnabled = !healthDamageEnabled;
-        }
+        // 1.1: the debug keys (B day / night, Y rain, X damage) are buttons of the debug menu now (DebugMenu), at any difficulty
+        player->setAllowFlying(pseudoCreativeOn());   // 1.1: flying (Beta 1.8 style, double jump) only in pseudo-creative
 
 	static bool throwWasTouched = false;
         bool throwTouchedNow = touching && !camDragTouch && !uiBlocking && GameplayHotbar::isThrowTouched(touchXY.px, touchXY.py);
@@ -1822,9 +1934,12 @@ Weather::load();
             touchJumpHeld = touching && inGroundArea;
         }
 
-        player->handleInput(paused ? 0 : Controls::gameHeld(keys_held), *chunkManager);   // en pausa la camara tampoco se mueve
+        for (int lf = 0; lf < elapsedFrames; lf++)   // 1.1: the look buttons turn per vblank period, also when an iteration took two
+            player->handleInput(paused ? 0 : Controls::gameHeld(keys_held), *chunkManager);   // en pausa la camara tampoco se mueve
 
-        float partialTick = frameCounter / 3.0f;   // en pausa frameCounter no avanza: la interpolacion queda fija y la imagen quieta
+        // en pausa frameCounter no avanza: la interpolacion queda fija y la imagen quieta. 1.1: frameCounter already counts this iteration and
+        // may reach 3 (the tick runs at the end of the iteration): the interpolation stops at the next tick, it never extrapolates
+        float partialTick = (frameCounter < 3 ? frameCounter : 3) / 3.0f;
 
         float bobX, bobY, bobRoll;
         player->getViewBob(partialTick, bobX, bobY, bobRoll);
@@ -1928,7 +2043,7 @@ Weather::load();
                 const BlockType held = inventory->isSlotEmpty(selectedSlot) ? BlockType::AIR : inventory->getSlotType(selectedSlot);
                 PaintingManager::attack(paintTarget);
                 if (isTool(held) && !isHoeTool(held)) {
-                    inventory->reduceDurability(selectedSlot, isSword(held) ? 1 : 2);
+                    if (!pseudoCreativeOn()) inventory->reduceDurability(selectedSlot, isSword(held) ? 1 : 2);
                     if (consoleVisible) { consoleDemoInit(); } else { HotbarIcons::render(*inventory, selectedSlot); }
                 }
             } else if (sheepTarget >= 0) {
@@ -1936,7 +2051,7 @@ Weather::load();
                 const BlockType held = inventory->isSlotEmpty(selectedSlot) ? BlockType::AIR : inventory->getSlotType(selectedSlot);
                 SheepManager::attack(sheepTarget, getDamageVsEntity(held), player->x, player->z);
                 if (isTool(held) && !isHoeTool(held)) {   // la azada (ItemHoe) no gasta al golpear
-                    inventory->reduceDurability(selectedSlot, isSword(held) ? 1 : 2);
+                    if (!pseudoCreativeOn()) inventory->reduceDurability(selectedSlot, isSword(held) ? 1 : 2);
                     if (consoleVisible) { consoleDemoInit(); } else { HotbarIcons::render(*inventory, selectedSlot); }
                 }
             } else if (boatTarget >= 0) {
@@ -1944,7 +2059,7 @@ Weather::load();
                 const BlockType held = inventory->isSlotEmpty(selectedSlot) ? BlockType::AIR : inventory->getSlotType(selectedSlot);
                 BoatManager::attack(boatTarget, getDamageVsEntity(held));
                 if (isTool(held) && !isHoeTool(held)) {   // la azada (ItemHoe) no gasta al golpear
-                    inventory->reduceDurability(selectedSlot, isSword(held) ? 1 : 2);
+                    if (!pseudoCreativeOn()) inventory->reduceDurability(selectedSlot, isSword(held) ? 1 : 2);
                     if (consoleVisible) { consoleDemoInit(); } else { HotbarIcons::render(*inventory, selectedSlot); }
                 }
             } else if (cartTarget >= 0) {
@@ -1952,7 +2067,7 @@ Weather::load();
                 const BlockType held = inventory->isSlotEmpty(selectedSlot) ? BlockType::AIR : inventory->getSlotType(selectedSlot);
                 MinecartManager::attack(cartTarget, getDamageVsEntity(held));
                 if (isTool(held) && !isHoeTool(held)) {   // la azada (ItemHoe) no gasta al golpear
-                    inventory->reduceDurability(selectedSlot, isSword(held) ? 1 : 2);
+                    if (!pseudoCreativeOn()) inventory->reduceDurability(selectedSlot, isSword(held) ? 1 : 2);
                     if (consoleVisible) { consoleDemoInit(); } else { HotbarIcons::render(*inventory, selectedSlot); }
                 }
             } else if (hit.hit) {
@@ -1987,7 +2102,7 @@ Weather::load();
             const int r = MinecartManager::interact(cartTarget, coal, player->x, player->z);
             if (r & MinecartManager::INTERACT_MOUNTED) player->setSneak(false);
             if (r & MinecartManager::INTERACT_COAL_USED) {
-                inventory->removeOneFromSlot(selectedSlot);
+                if (!pseudoCreativeOn()) inventory->removeOneFromSlot(selectedSlot);
                 if (consoleVisible) { consoleDemoInit(); } else { HotbarIcons::render(*inventory, selectedSlot); }
             }
             if ((r & MinecartManager::INTERACT_CHEST) && !chestOpen) openCartChest(MinecartManager::chestUid(cartTarget));
@@ -2002,7 +2117,7 @@ Weather::load();
         bool boatPlaced = false;
         if (!uiBlocking && (keys_down & placeKey) && sheepTarget < 0 && cartTarget < 0 && boatTarget < 0 && paintTarget < 0 && !inventory->isSlotEmpty(selectedSlot) && inventory->getSlotType(selectedSlot) == BlockType::BOAT) {
             if (BoatManager::spawnFromRay(*chunkManager, player->x, eyeCastY, player->z, dirX, dirY, dirZ)) {
-                inventory->removeOneFromSlot(selectedSlot);
+                if (!pseudoCreativeOn()) inventory->removeOneFromSlot(selectedSlot);
                 HandAnimations::onBlockPlaced(inventory->isSlotEmpty(selectedSlot));
                 if (consoleVisible) { consoleDemoInit(); } else { HotbarIcons::render(*inventory, selectedSlot); }
                 boatPlaced = true;
@@ -2026,15 +2141,15 @@ Weather::load();
                     for (int q = 0; q < Inventory::TOTAL_SIZE; q++) {   // InventoryPlayer.consumeInventoryItem: la primera flecha, empezando por la barra
                         if (!inventory->isSlotEmpty(q) && inventory->getSlotType(q) == BlockType::ARROW) { arrowSlot = q; break; }
                     }
-                    if (arrowSlot >= 0 && Projectiles::shoot(Projectiles::ARROW, player->x, eyeCastY, player->z, player->yaw, player->pitch)) {
-                        inventory->removeOneFromSlot(arrowSlot);
+                    if ((arrowSlot >= 0 || pseudoCreativeOn()) && Projectiles::shoot(Projectiles::ARROW, player->x, eyeCastY, player->z, player->yaw, player->pitch)) {
+                        if (arrowSlot >= 0 && !pseudoCreativeOn()) inventory->removeOneFromSlot(arrowSlot);   // b1.8 ItemBow: creative needs no arrow
                         fired = true;
                     }
                 } else if (heldP == BlockType::FISHING_ROD) {
                     // ItemFishingRod.onItemRightClick: con anzuelo, lo recoge (y gasta la cana segun lo que paso); sin anzuelo, lo lanza
                     if (FishingHook::active()) {
                         const FishingHook::Catch c = FishingHook::reel(player->x, eyeCastY, player->z);
-                        if (c.damage > 0) inventory->reduceDurability(selectedSlot, c.damage);
+                        if (c.damage > 0) if (!pseudoCreativeOn()) inventory->reduceDurability(selectedSlot, c.damage);
                         if (c.fish) {
                             for (int i = 0; i < MAX_DROPPED_ITEMS; i++) {
                                 if (droppedItems[i].isActive()) continue;
@@ -2047,7 +2162,7 @@ Weather::load();
                     }
                     fired = true;
                 } else if (Projectiles::shoot(heldP == BlockType::SNOWBALL ? Projectiles::SNOWBALL : Projectiles::EGG, player->x, eyeCastY, player->z, player->yaw, player->pitch)) {
-                    inventory->removeOneFromSlot(selectedSlot);
+                    if (!pseudoCreativeOn()) inventory->removeOneFromSlot(selectedSlot);
                     fired = true;
                 }
                 if (fired) {
@@ -2065,15 +2180,15 @@ Weather::load();
             if (!AnimalManager::isRiding() && SheepManager::mount(sheepTarget)) {
                 player->setSneak(false);
             } else if (held == BlockType::SADDLE && SheepManager::saddle(sheepTarget)) {
-                inventory->removeOneFromSlot(selectedSlot);
+                if (!pseudoCreativeOn()) inventory->removeOneFromSlot(selectedSlot);
                 if (consoleVisible) { consoleDemoInit(); } else { HotbarIcons::render(*inventory, selectedSlot); }
             }
             if (held == BlockType::SHEARS && SheepManager::shear(sheepTarget)) {
-                inventory->reduceDurability(selectedSlot, 1);
+                if (!pseudoCreativeOn()) inventory->reduceDurability(selectedSlot, 1);
                 if (consoleVisible) { consoleDemoInit(); } else { HotbarIcons::render(*inventory, selectedSlot); }
             }
             // ItemDye.saddleEntity: un tinte sobre una oveja con lana de otro color le cambia el color (gasta 1)
-            { const int dd = dyeDamage(held); if (dd >= 0 && SheepManager::dye(sheepTarget, 15 - dd)) { inventory->removeOneFromSlot(selectedSlot); if (consoleVisible) { consoleDemoInit(); } else { HotbarIcons::render(*inventory, selectedSlot); } } }
+            { const int dd = dyeDamage(held); if (dd >= 0 && SheepManager::dye(sheepTarget, 15 - dd)) { if (!pseudoCreativeOn()) inventory->removeOneFromSlot(selectedSlot); if (consoleVisible) { consoleDemoInit(); } else { HotbarIcons::render(*inventory, selectedSlot); } } }
             // EntityCow.interact: un balde vacio sobre una vaca se llena de leche
             if (held == BlockType::BUCKET && SheepManager::milk(sheepTarget)) {
                 inventory->setSlotDirect(selectedSlot, BlockType::MILK_BUCKET, 1);
@@ -2081,7 +2196,7 @@ Weather::load();
             }
             // EntityWolf.interact: un hueso intenta domar al lobo salvaje; carne de cerdo cura al domado; cualquier otra cosa sienta o para al domado
             if (SheepManager::interact(sheepTarget, held) == 1) {
-                inventory->removeOneFromSlot(selectedSlot);
+                if (!pseudoCreativeOn()) inventory->removeOneFromSlot(selectedSlot);
                 if (consoleVisible) { consoleDemoInit(); } else { HotbarIcons::render(*inventory, selectedSlot); }
             }
         }
@@ -2104,8 +2219,8 @@ Weather::load();
             }
             if (foodHeal > 0) {
                 Health::heal(healthState, foodHeal);
-                if (foodT == BlockType::MUSHROOM_STEW) inventory->setSlotDirect(selectedSlot, BlockType::BOWL, 1);   // ItemSoup: devuelve el tazon vacio
-                else inventory->removeOneFromSlot(selectedSlot);
+                if (foodT == BlockType::MUSHROOM_STEW) { if (!pseudoCreativeOn()) inventory->setSlotDirect(selectedSlot, BlockType::BOWL, 1); }   // ItemSoup: devuelve el tazon vacio
+                else if (!pseudoCreativeOn()) inventory->removeOneFromSlot(selectedSlot);
                 if (consoleVisible) { consoleDemoInit(); } else { HotbarIcons::render(*inventory, selectedSlot); }
             }
         }
@@ -2148,7 +2263,7 @@ Weather::load();
                 if (inside != BlockType::AIR) {
                     spillStack(inside, 1, -1, hit.chunk->gridToWorldX(hit.blockXi), hit.chunk->gridToWorldY(hit.blockYi) + 0.9f, hit.chunk->gridToWorldZ(hit.blockZi));
                 } else if (Partial::jukeboxInsert(*chunkManager, jgx, hit.blockYi, jgz, inventory->getSlotType(selectedSlot))) {
-                    inventory->removeOneFromSlot(selectedSlot);
+                    if (!pseudoCreativeOn()) inventory->removeOneFromSlot(selectedSlot);
                     HandAnimations::onBlockPlaced(inventory->isSlotEmpty(selectedSlot));
                     if (consoleVisible) { consoleDemoInit(); } else { HotbarIcons::render(*inventory, selectedSlot); }
                 }
@@ -2195,7 +2310,7 @@ Weather::load();
                                      hit.chunk->getChunkX() * WorldConfig::SIZE_X + hit.blockXi, hit.blockYi,
                                      hit.chunk->getChunkZ() * WorldConfig::SIZE_Z + hit.blockZi, hit.face, player->yaw,
                                      player->x, player->y, player->z)) {
-                    inventory->removeOneFromSlot(selectedSlot);
+                    if (!pseudoCreativeOn()) inventory->removeOneFromSlot(selectedSlot);
                     HandAnimations::onBlockPlaced(inventory->isSlotEmpty(selectedSlot));
                     if (consoleVisible) { consoleDemoInit(); } else { HotbarIcons::render(*inventory, selectedSlot); }
                 }
@@ -2205,7 +2320,7 @@ Weather::load();
                 const int ctype = (heldC == BlockType::MINECART) ? 0 : (heldC == BlockType::MINECART_CHEST ? 1 : 2);
                 if (MinecartManager::spawn(*chunkManager, hit.chunk->getChunkX() * WorldConfig::SIZE_X + hit.blockXi, hit.blockYi,
                                            hit.chunk->getChunkZ() * WorldConfig::SIZE_Z + hit.blockZi, ctype)) {
-                    inventory->removeOneFromSlot(selectedSlot);
+                    if (!pseudoCreativeOn()) inventory->removeOneFromSlot(selectedSlot);
                     HandAnimations::onBlockPlaced(inventory->isSlotEmpty(selectedSlot));
                     if (consoleVisible) { consoleDemoInit(); } else { HotbarIcons::render(*inventory, selectedSlot); }
                 }
@@ -2217,7 +2332,7 @@ Weather::load();
                 if (Redstone::useItem(*chunkManager, inventory->getSlotType(selectedSlot),
                                       hit.chunk->getChunkX() * WorldConfig::SIZE_X + hit.blockXi, hit.blockYi,
                                       hit.chunk->getChunkZ() * WorldConfig::SIZE_Z + hit.blockZi, hit.face, player->yaw)) {
-                    inventory->removeOneFromSlot(selectedSlot);
+                    if (!pseudoCreativeOn()) inventory->removeOneFromSlot(selectedSlot);
                     HandAnimations::onBlockPlaced(inventory->isSlotEmpty(selectedSlot));
                     if (consoleVisible) { consoleDemoInit(); } else { HotbarIcons::render(*inventory, selectedSlot); }
                 }
@@ -2243,7 +2358,7 @@ Weather::load();
                 if (!structureBlocked && Partial::useItem(*chunkManager, inventory->getSlotType(selectedSlot),
                                      hit.chunk->getChunkX() * WorldConfig::SIZE_X + hit.blockXi, hit.blockYi,
                                      hit.chunk->getChunkZ() * WorldConfig::SIZE_Z + hit.blockZi, hit.face, player->yaw)) {
-                    inventory->removeOneFromSlot(selectedSlot);
+                    if (!pseudoCreativeOn()) inventory->removeOneFromSlot(selectedSlot);
                     HandAnimations::onBlockPlaced(inventory->isSlotEmpty(selectedSlot));
                     if (SignManager::runPendingEdit()) GameplayHotbar::invalidate();   // cartel recien puesto: pide el texto con el teclado; luego render() recrea el fondo de abajo
                     if (consoleVisible) { consoleDemoInit(); } else { HotbarIcons::render(*inventory, selectedSlot); }
@@ -2254,14 +2369,14 @@ Weather::load();
                 getFaceOffset(hit.face, fdx, fdy, fdz);
                 chunkManager->ignite(hit.chunk->getChunkX() * WorldConfig::SIZE_X + hit.blockXi + fdx, hit.blockYi + fdy,
                                      hit.chunk->getChunkZ() * WorldConfig::SIZE_Z + hit.blockZi + fdz);
-                inventory->reduceDurability(selectedSlot, 1);
+                if (!pseudoCreativeOn()) inventory->reduceDurability(selectedSlot, 1);
                 HandAnimations::onBlockPlaced(inventory->isSlotEmpty(selectedSlot));
                 if (consoleVisible) { consoleDemoInit(); } else { HotbarIcons::render(*inventory, selectedSlot); }
             } else if (hit.hit && !inventory->isSlotEmpty(selectedSlot) && isHoeTool(inventory->getSlotType(selectedSlot))) {
                 // ItemHoe.onItemUse: tierra o cesped libre arriba -> tierra de cultivo; gasta 1 y el brazo golpea solo si funciono
                 if (Partial::useHoe(*chunkManager, hit.chunk->getChunkX() * WorldConfig::SIZE_X + hit.blockXi, hit.blockYi,
                                     hit.chunk->getChunkZ() * WorldConfig::SIZE_Z + hit.blockZi, hit.face)) {
-                    inventory->reduceDurability(selectedSlot, 1);
+                    if (!pseudoCreativeOn()) inventory->reduceDurability(selectedSlot, 1);
                     HandAnimations::onBlockPlaced(inventory->isSlotEmpty(selectedSlot));
                     if (consoleVisible) { consoleDemoInit(); } else { HotbarIcons::render(*inventory, selectedSlot); }
                 }
@@ -2269,7 +2384,7 @@ Weather::load();
                 // ItemSeeds.onItemUse: solo por la cara de arriba de tierra de cultivo con aire encima; gasta una semilla
                 if (Partial::useSeeds(*chunkManager, hit.chunk->getChunkX() * WorldConfig::SIZE_X + hit.blockXi, hit.blockYi,
                                       hit.chunk->getChunkZ() * WorldConfig::SIZE_Z + hit.blockZi, hit.face)) {
-                    inventory->removeOneFromSlot(selectedSlot);
+                    if (!pseudoCreativeOn()) inventory->removeOneFromSlot(selectedSlot);
                     HandAnimations::onBlockPlaced(inventory->isSlotEmpty(selectedSlot));
                     if (consoleVisible) { consoleDemoInit(); } else { HotbarIcons::render(*inventory, selectedSlot); }
                 }
@@ -2277,7 +2392,7 @@ Weather::load();
                 // ItemDye.onItemUse con polvo de hueso: cultivo (crece) o pasto (esparce hierba y flores)
                 if (Partial::useBoneMeal(*chunkManager, hit.chunk->getChunkX() * WorldConfig::SIZE_X + hit.blockXi, hit.blockYi,
                                          hit.chunk->getChunkZ() * WorldConfig::SIZE_Z + hit.blockZi)) {
-                    inventory->removeOneFromSlot(selectedSlot);
+                    if (!pseudoCreativeOn()) inventory->removeOneFromSlot(selectedSlot);
                     HandAnimations::onBlockPlaced(inventory->isSlotEmpty(selectedSlot));
                     if (consoleVisible) { consoleDemoInit(); } else { HotbarIcons::render(*inventory, selectedSlot); }
                 }
@@ -2287,7 +2402,7 @@ Weather::load();
                 if (hit.face == BlockFace::NORTH) pdir = 0; else if (hit.face == BlockFace::WEST) pdir = 1; else if (hit.face == BlockFace::SOUTH) pdir = 2; else if (hit.face == BlockFace::EAST) pdir = 3;
                 if (pdir >= 0 && PaintingManager::place(*chunkManager, hit.chunk->getChunkX() * WorldConfig::SIZE_X + hit.blockXi, hit.blockYi,
                                                         hit.chunk->getChunkZ() * WorldConfig::SIZE_Z + hit.blockZi, pdir)) {
-                    inventory->removeOneFromSlot(selectedSlot);
+                    if (!pseudoCreativeOn()) inventory->removeOneFromSlot(selectedSlot);
                     HandAnimations::onBlockPlaced(inventory->isSlotEmpty(selectedSlot));
                     if (consoleVisible) { consoleDemoInit(); } else { HotbarIcons::render(*inventory, selectedSlot); }
                 }
@@ -2312,7 +2427,7 @@ Weather::load();
                         getFaceOffset(bhit.face, bdx, bdy, bdz);
                         BlockType flowing = (bucket == BlockType::WATER_BUCKET) ? BlockType::WATER_FLOW : BlockType::LAVA_FLOW;
                         if (chunkManager->bucketPlaceSource(bgx + bdx, bgy + bdy, bgz + bdz, flowing)) {
-                            inventory->setSlotDirect(selectedSlot, BlockType::BUCKET, 1);
+                            if (!pseudoCreativeOn()) inventory->setSlotDirect(selectedSlot, BlockType::BUCKET, 1);   // b1.8 ItemBucket: in creative the full bucket stays full
                             changed = true;
                         }
                     }
@@ -2367,7 +2482,7 @@ Weather::load();
                     Chunk::s_placeMeta = -1;
                     if (placedOk) {
                         Sound::blockPlace(placedType, hit.chunk->gridToWorldX(hit.blockXi), hit.chunk->gridToWorldY(hit.blockYi), hit.chunk->gridToWorldZ(hit.blockZi));
-                        inventory->removeOneFromSlot(selectedSlot);
+                        if (!pseudoCreativeOn()) inventory->removeOneFromSlot(selectedSlot);
 			HandAnimations::onBlockPlaced(inventory->isSlotEmpty(selectedSlot));
                         if (consoleVisible) { consoleDemoInit(); } else { HotbarIcons::render(*inventory, selectedSlot); }
                     }
@@ -2381,11 +2496,15 @@ Weather::load();
 
         // Pausa (Minecraft.isGamePaused): sin avanzar frameCounter nunca llega el tick de 20 Hz (mobs, tiempo, clima, liquidos, redstone,
         // particulas, mano...) y la hora no corre. Se sigue dibujando la misma escena; al volver todo sigue donde quedo, sin ticks atrasados.
-        if (!paused) frameCounter++;
-        renderFrameCounter++;
-        bool shouldRender = (renderFrameCounter % 3) == 0;
+        // 1.1: the 3D frame is drawn every 2 vblank periods (30 fps, Options -> frame rate) or every 3 (20 fps, as 1.0.x). The world logic stays
+        // at 20 Hz and the drawing interpolates between ticks with partialTick. While the logic is catching up, no 3D frame (but never fewer than
+        // 10 per second).
+        const int renderInterval = renderIntervalNow;
+        bool shouldRender = framesSinceRender >= renderInterval && !catchUp;
+        if (framesSinceRender >= 6) shouldRender = true;
+        if (shouldRender) framesSinceRender = 0;
 
-        if (!paused) gameTimeTicks = (gameTimeTicks + 1) % CYCLE_TICKS;
+        if (!paused) gameTimeTicks = (gameTimeTicks + (u32)elapsedFrames) % CYCLE_TICKS;
         int skylightStep = computeSkylightSubtract(gameTimeTicks);
         if (skylightStep != lastSkylightStep) {
             lastSkylightStep = skylightStep;
@@ -2409,6 +2528,9 @@ Weather::load();
         glClearColor(skyR, skyG, skyB, 31);
         glFogColor(skyR, skyG, skyB, 31);
 
+	// 1.1: a pumpkin in the helmet slot (SlotArmor): the block on the head in third person, the blur in first person (GuiIngame)
+	const bool pumpkinOnHead = !inventory->isSlotEmpty(Inventory::ARMOR_BASE) && inventory->getSlotType(Inventory::ARMOR_BASE) == BlockType::PUMPKIN;
+	bool pumpkinBlurDrawn = false;
 	if (shouldRender) {
             // La mano va PRIMERO — así nunca se pierde aunque el terreno
             // sature el presupuesto de polígonos del frame (la GPU descarta
@@ -2428,6 +2550,8 @@ Weather::load();
             HealthHud::draw(healthState, healthState.armorPoints, hudHeadInWater);   // barra de armadura sobre los corazones
 
 	    if (!healthState.dead && !sleeping) {
+            HealthHud::pushOverlayProjection();   // 1.1: in front of the hand and of the pumpkin blur, as the GUI
+            glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(9));
             glMatrixMode(GL_MODELVIEW);
             glPushMatrix();
             glLoadIdentity();
@@ -2453,8 +2577,43 @@ Weather::load();
                 glVertex3v16(floattov16(-halfThick), floattov16( halfLen), floattov16(0));
             glEnd();
         glPopMatrix(1);
+        HealthHud::popOverlayProjection();
+        glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE | POLY_FOG);
             }
 
+            // 1.1: fog option (on / off). The fog stays at the chunk mode's distance: following the adaptive draw distance made it swing
+            if (Options::get().fog) glEnable(GL_FOG); else glDisable(GL_FOG);
+            // 1.1: the player in third person goes BEFORE the terrain, like the hand: the GPU drops what comes after its vertex limit, and with
+            // many chunks (dsi, stretched LOD walls) Steve used to vanish. Its burning flames stay at the end (low priority).
+            float steveX = 0.0f, steveFeetY = 0.0f, steveZ = 0.0f;
+            if (thirdPerson) {   // el jugador (ModelBiped); muerto, la caja mide 0,2 y los ojos quedan a 0,1 del suelo
+                float rx, ry, rz;
+                player->getRenderPosition(partialTick, rx, ry, rz);
+                const float feetY = ry - (sleeping ? 0.2f : (healthState.dead ? 0.1f : 1.62f));   // dormido la caja mide 0,2 y los ojos quedan a 0,2 de los pies
+                steveX = rx; steveFeetY = feetY; steveZ = rz;
+                const bool emptyHeld = inventory->isSlotEmpty(selectedSlot);
+                signed char armorMats[4];
+                for (int a = 0; a < 4; a++) {
+                    const int as = Inventory::ARMOR_BASE + a;
+                    armorMats[a] = (!inventory->isSlotEmpty(as) && isArmor(inventory->getSlotType(as))) ? (signed char)armorMaterial(inventory->getSlotType(as)) : (signed char)-1;
+                }
+                if (pumpkinOnHead) armorMats[0] = SteveModel::PUMPKIN_HEAD;   // 1.1: RenderPlayer.renderSpecials
+                SteveModel::draw(rx, feetY, rz, player->yaw, player->pitch, partialTick, HandAnimations::getSwingProgress(partialTick),
+                                 HandAnimations::lightLevelAt(*chunkManager, rx, ry - 0.432f, rz),
+                                 healthState.hurtTime > 0 || healthState.deathTime > 0, healthState.deathTime, player->isSneaking(),
+                                 emptyHeld ? BlockType::AIR : inventory->getSlotType(selectedSlot),
+                                 MinecartManager::isRiding() || BoatManager::isRiding() || AnimalManager::isRiding(),
+                                 sleeping ? bedDir : -1, armorMats);
+            }
+
+            // 1.1: the mobs, minecarts and boats also go BEFORE the terrain: with many chunks (dsi, max, stretched LOD walls) the GPU's vertex
+            // limit was reached by the terrain and they flickered or vanished. MobCull stops drawing them past a share of the limit, so the
+            // terrain (nearest chunks first) always keeps most of it; what it loses is the farthest chunks, in the fog.
+            MobCull::set(player->x, player->y, player->z, lookDirX, lookDirY, lookDirZ, WorldConfig::renderDistance() + 2.0f);   // mobs off screen are not drawn
+            SheepManager::setCamera(player->yaw, player->pitch);
+            SheepManager::draw(*chunkManager, partialTick);
+            MinecartManager::draw(*chunkManager, partialTick);
+            BoatManager::draw(*chunkManager, partialTick);
             { PROF(Prof::DRAW_ALL); chunkManager->drawAll(player->x, player->y, player->z, lookDirX, lookDirY, lookDirZ); }
             const u32 entsStartTicks = Prof::now();   // lo que se dibuja despues del terreno (mobs, objetos, particulas, clima, HUD...)
 
@@ -2469,11 +2628,6 @@ Weather::load();
             FallingBlocks::draw(player->x, player->y, player->z, partialTick);
             Pistons::draw(player->x, player->y, player->z, partialTick);   // bloques que se estan moviendo
 
-            MobCull::set(player->x, player->y, player->z, lookDirX, lookDirY, lookDirZ, WorldConfig::renderDistance() + 2.0f);   // mobs off screen are not drawn
-            SheepManager::setCamera(player->yaw, player->pitch);
-            SheepManager::draw(*chunkManager, partialTick);
-            MinecartManager::draw(*chunkManager, partialTick);
-            BoatManager::draw(*chunkManager, partialTick);
             if (currentDimension == 0) Spawners::draw(*chunkManager, partialTick);
             PaintingManager::draw(*chunkManager, player->x, player->y, player->z);
             SignManager::draw(*chunkManager, player->x, player->y, player->z);
@@ -2489,36 +2643,30 @@ Weather::load();
                 FishingHook::draw(*chunkManager, partialTick, player->yaw, player->pitch, frx, fry, frz, player->yaw, player->pitch, HandAnimations::getSwingProgress(partialTick), thirdPerson);
             }
 
-            if (thirdPerson) {   // el jugador (ModelBiped); muerto, la caja mide 0,2 y los ojos quedan a 0,1 del suelo
-                float rx, ry, rz;
-                player->getRenderPosition(partialTick, rx, ry, rz);
-                const float feetY = ry - (sleeping ? 0.2f : (healthState.dead ? 0.1f : 1.62f));   // dormido la caja mide 0,2 y los ojos quedan a 0,2 de los pies
-                const bool emptyHeld = inventory->isSlotEmpty(selectedSlot);
-                signed char armorMats[4];
-                for (int a = 0; a < 4; a++) {
-                    const int as = Inventory::ARMOR_BASE + a;
-                    armorMats[a] = (!inventory->isSlotEmpty(as) && isArmor(inventory->getSlotType(as))) ? (signed char)armorMaterial(inventory->getSlotType(as)) : (signed char)-1;
-                }
-                SteveModel::draw(rx, feetY, rz, player->yaw, player->pitch, partialTick, HandAnimations::getSwingProgress(partialTick),
-                                 HandAnimations::lightLevelAt(*chunkManager, rx, ry - 0.432f, rz),
-                                 healthState.hurtTime > 0 || healthState.deathTime > 0, healthState.deathTime, player->isSneaking(),
-                                 emptyHeld ? BlockType::AIR : inventory->getSlotType(selectedSlot),
-                                 MinecartManager::isRiding() || BoatManager::isRiding() || AnimalManager::isRiding(),
-                                 sleeping ? bedDir : -1, armorMats);
-            }
-
             if (hit.hit && sheepTarget < 0 && cartTarget < 0 && boatTarget < 0 && paintTarget < 0 && !sleeping) {
                 hit.chunk->drawOutlineAt(hit.blockXi, hit.blockYi, hit.blockZi);
             }
 
             if (healthState.fire > 0 && !thirdPerson && !sleeping) drawFireOverlay(gameTimeTicks);   // ItemRenderer.renderOverlays: isBurning
+            // 1.1: Render.renderEntityOnFire on the player in third person (0.6 x 1.8), drawn last so it is the first thing dropped
+            if (healthState.fire > 0 && thirdPerson && !sleeping) HostileModel::drawFire(steveX, steveFeetY, steveZ, 0.6f, 1.8f);
             if (healthState.dead) drawDeathOverlay();
             if (sleepTimer > 0) drawSleepOverlay(Sleeping::overlayAmount(sleepTimer, partialTick) * (thirdPerson ? 0.4f : 1.0f));   // GuiIngame: el velo oscuro al dormir y al despertar (en tercera persona mas claro, para ver al jugador tendido)
+            if (pumpkinOnHead && !thirdPerson) {   // GuiIngame.renderPumpkinBlur: before the portal overlay, under the HUD
+                PumpkinBlur::request();
+                pumpkinBlurDrawn = PumpkinBlur::draw();
+            }
             if (timeInPortal > 0.0f) drawPortalOverlay(timeInPortal);
 
             Prof::add(Prof::ENTS, Prof::now() - entsStartTicks);
-            glFlush(0);
+            // 1.1: with the pumpkin blur the translucent polygons go in the order they were sent, so the blur covers the world's (water, clouds,
+            // particles) instead of being sorted among them by Y
+            glFlush(pumpkinBlurDrawn ? GL_TRANS_MANUALSORT : 0);
+            if (s_reveal3D == 1) s_reveal3D = 2;   // 1.1: the first image after loading is queued: show 3D at the next vblank
         }
+
+        // 1.1: FPS & Coords (debug menu): the F3 text in the top-left corner (y as on the debug screen: the feet block)
+        InfoOverlay::frame(Options::get().fpsCoords, shouldRender, player->x, player->y - 0.12f, player->z);
 
 	// --- Diagnóstico de límites de la GPU (visible con el toggle de consola, tecla X) ---
         static int gfxOverflowCount = 0;
@@ -2583,6 +2731,24 @@ Weather::load();
         Governor::onFrameEnd(Prof::now() - frameStartTicks);
         Prof::setContext((int)floorf(player->x), (int)floorf(player->y), (int)floorf(player->z), currentDimension);
         Prof::endFrame();
+        if (Options::get().spikeLog) {   // 1.1: one status line per second for spikes.txt (instead of screenshots of the debug screen)
+            const u32 nowT = Prof::now();
+            if (s_statStart == 0) s_statStart = nowT;
+            const u32 el = nowT - s_statStart;
+            if (el >= 33513982u) {
+                s_statSeconds++;
+                const unsigned fps10 = (unsigned)((u64)s_statDraws * 335139820ull / el), tps10 = (unsigned)((u64)s_statTicks * 335139820ull / el);
+                char gen[48], st[48], line[160];
+                Prof::genText(gen, sizeof(gen));
+                Chunk::structText(st, sizeof(st));
+                snprintf(line, sizeof(line), "s=%lu fps=%u.%u tps=%u.%u P=%d V=%d det=%d ram=%luK dl=%dK | %s | %s | %s | x=%d y=%d z=%d",
+                         (unsigned long)s_statSeconds, fps10 / 10, fps10 % 10, tps10 / 10, tps10 % 10, s_statPolyPeak, s_statVertPeak,
+                         (int)Chunk::detailDistance(), Prof::freeRamKB(), Chunk::getDisplayListBytes() / 1024, gen, st,
+                         Options::get().renderQuality == 1 ? "intelligent" : "max", (int)floorf(player->x), (int)floorf(player->y), (int)floorf(player->z));
+                Prof::statLine(line);
+                s_statDraws = s_statTicks = 0; s_statPolyPeak = s_statVertPeak = 0; s_statStart = nowT;
+            }
+        }
         static int profPrintCounter = 0;
         if (consoleVisible && !paused && ++profPrintCounter >= 30) {   // never over the pause menu
             profPrintCounter = 0;
@@ -2590,12 +2756,28 @@ Weather::load();
                 iprintf("\x1b[2J");   // solo coordenadas: sin rendimiento ni memoria
             } else {
                 Prof::print();
-                iprintf("underflow %d\noverflow  %d\nRDLINES min %d\n",
-                        gfxUnderflowCount, gfxOverflowCount, rdLinesMin);
+                iprintf("GPU unf %d ovf %d rdl %d\n", gfxUnderflowCount, gfxOverflowCount, rdLinesMin);
+                {   // drawn frames and logic ticks per second since the last print (> 4 s apart: the console was closed, no average)
+                    const u32 nowT = Prof::now(), el = nowT - s_dbgWindowStart;
+                    s_dbgWindowStart = nowT;
+                    if (el > 0 && el < 33513982u * 4) {
+                        const unsigned fps10 = (unsigned)((u64)s_dbgDraws * 335139820ull / el), tps10 = (unsigned)((u64)s_dbgTicks * 335139820ull / el);
+                        iprintf("FPS %u.%u TPS %u.%u P%d V%d\n", fps10 / 10, fps10 % 10, tps10 / 10, tps10 % 10, s_dbgPolyPeak, s_dbgVertPeak);
+                    } else {
+                        iprintf("FPS -- TPS -- P%d V%d\n", s_dbgPolyPeak, s_dbgVertPeak);
+                    }
+                    s_dbgDraws = s_dbgTicks = 0;
+                    s_dbgPolyPeak = s_dbgVertPeak = 0;
+                    int vramFree, vramBlk;
+                    Texture::vramStats(vramFree, vramBlk);
+                    iprintf("VRAM free %dK blk %dK\n", vramFree, vramBlk);
+                }
                 int dlKB0 = Chunk::getDisplayListBytes() / 1024;
                 if (dlKB0 > dlMaxKB) dlMaxKB = dlKB0;
-                iprintf("DL %d KB (max %d)\nChunks %dx%dK=%dK\n", dlKB0, dlMaxKB, chunkManager->chunkCount(), (int)(sizeof(Chunk) / 1024), chunkManager->poolKB());
-                iprintf("Health %d/20  damage %s (X) night (B)\n", healthState.health, healthDamageEnabled ? "ON" : "OFF");
+                iprintf("DL %dK max %dK liq %d det %d\n", dlKB0, dlMaxKB, Liquid::pendingCount(), (int)Chunk::detailDistance());
+                Prof::printGenLine();
+                Chunk::printStructLine();   // 1.1: replaces "Chunks NxK=K" (pool size, fixed per mode): generation cost per chunk   // liq: scheduled liquid/fire ticks waiting (queue of 640)
+                iprintf("HP %d dmg %s\n", healthState.health, pseudoCreativeOn() ? "OFF creative" : (Options::get().noDamage ? "OFF" : "ON"));   // 1.1: one line (it wrapped)
             }
             rdLinesMin = 46;
             { // coordenadas: en el Nether 1 bloque equivale a 8 de la superficie (la ultima linea sin salto para no desplazar la consola)
@@ -2608,29 +2790,40 @@ Weather::load();
         }
 
         {
-            // Ritmo del juego: el motor dibuja 1 de cada 3 cuadros y hace un tick cada 3. Si el cuadro que dibuja se pasa de 16,7 ms, el
-            // swiWaitForVBlank lo redondea a 2 vblanks y el tick completo dura 4 en vez de 3 (el juego va al 75 %). Esa demora se anota como deuda y los
-            // cuadros siguientes (que no dibujan) se saltan la espera hasta saldarla: el tick vuelve a durar 50 ms mientras el promedio alcance.
-            static u32 s_lagTicks = 0;
-            const u32 FRAME_TICKS = 560190;   // 33513982 / 59,8261 Hz
+            // 1.1: wait for the next vblank only when the game is on time: if this iteration already overran the vblank period, or a 20 Hz tick
+            // will still be late after this iteration's tick, go on at once (the pacing at the start of the loop counts the real time).
             const u32 work = Prof::now() - frameStartTicks;
-            bool skipWait = false;
-            if (work >= FRAME_TICKS) {
-                s_lagTicks += ((work + FRAME_TICKS - 1) / FRAME_TICKS) * FRAME_TICKS - FRAME_TICKS;
-                if (s_lagTicks > 4 * FRAME_TICKS) s_lagTicks = 4 * FRAME_TICKS;
-            } else if (!shouldRender && s_lagTicks >= FRAME_TICKS - work) {
-                s_lagTicks -= FRAME_TICKS - work;
-                skipWait = true;
+            const bool skipWait = (work >= FRAME_TICKS || frameCounter >= 6) && s_reveal3D != 2;
+            if (shouldRender) {
+                // After glFlush the geometry engine holds this frame's lists until the vblank: the RAM counters are its real totals (max 2048 / 6144)
+                s_dbgDraws++; s_statDraws++;
+                const int polys = GFX_POLYGON_RAM_USAGE, verts = GFX_VERTEX_RAM_USAGE;
+                if (polys > s_statPolyPeak) s_statPolyPeak = polys;
+                if (verts > s_statVertPeak) s_statVertPeak = verts;
+                {   // 1.1: render option max / intelligent. Intelligent follows the time between drawn images (the real frame rate), not the
+                    // work of one iteration (at 20 fps while generating, every iteration that draws is long and the detail fell to the minimum)
+                    static u32 s_lastDrawT = 0;
+                    const u32 nowT = Prof::now();
+                    const u32 interval = s_lastDrawT ? nowT - s_lastDrawT : 0;
+                    s_lastDrawT = nowT;
+                    Chunk::adaptDetail(polys, verts, interval, Options::get().renderQuality == 1);
+                }
+                if (polys > s_dbgPolyPeak) s_dbgPolyPeak = polys;
+                if (verts > s_dbgVertPeak) s_dbgVertPeak = verts;
             }
             if (!skipWait) {
                 swiWaitForVBlank();
+                if (s_reveal3D == 2) { videoSetMode(MODE_0_3D); s_reveal3D = 0; }   // 1.1: in the vblank, so the first 3D frame is the new image
                 if (!paused) TextureAnim::onVBlank(); // al empezar el VBlank el 3D no dibuja: se puede escribir en la VRAM de texturas (en pausa, fuego y portal quietos)
+                MapTexture::onVBlank();               // 1.1: the held map's texture (allocated / refreshed only while a map is in the hand)
+                PumpkinBlur::onVBlank();              // 1.1: the pumpkin blur's texture (only while a pumpkin is worn in first person)
             }
         }
 
         if (frameCounter >= 3) {
             PROF(Prof::LOGIC);
-            frameCounter = 0;
+            frameCounter -= 3;   // 1.1: what is left over stays (real-time pacing: a late tick runs in the next iteration)
+            s_dbgTicks++; s_statTicks++;
 
             u32 keysForPhysics = uiBlocking ? 0 : Controls::gameHeld(keys_held);
             if (!uiBlocking && controlMode == 1 && touchJumpHeld) keysForPhysics |= KEY_A;   // xyba: la zona tactil tambien salta (ademas del boton que se asigne)
@@ -2661,7 +2854,8 @@ Weather::load();
                 } else if (sleepTimer >= Sleeping::FULL_ASLEEP) {
                     int offX, offZ;
                     Partial::bedOffset(bedDir, offX, offZ);
-                    if (HostileManager::sleepSpawn(*chunkManager, player->x, player->z, bedGx - 4, bedGy - 1, bedGz - 4, offX, offZ)) {
+                    // World.tick: performSleepSpawning only with hostile mobs on (difficultySetting >= 1): no nightmares in peaceful
+                    if (Options::get().difficulty >= 1 && HostileManager::sleepSpawn(*chunkManager, player->x, player->z, bedGx - 4, bedGy - 1, bedGz - 4, offX, offZ)) {
                         wakeUp(true, false);                                       // performSleepSpawning: aparecio un monstruo, te despiertas y la noche sigue
                     } else {
                         gameTimeTicks = 0;                                         // setWorldTime(siguiente multiplo de 24000): amanece
@@ -2673,7 +2867,7 @@ Weather::load();
                 if (++sleepTimer >= Sleeping::FADE_END) sleepTimer = 0;
             }
 
-            if (!MinecartManager::isRiding() && !BoatManager::isRiding() && !AnimalManager::isRiding() && !sleeping) player->physicsTick(keysForPhysics, *chunkManager, autoJumpEnabled);   // en una vagoneta el jugador va sentado y en la cama tendido: no se mueve solo
+            { PROFSTEP("t player"); if (!MinecartManager::isRiding() && !BoatManager::isRiding() && !AnimalManager::isRiding() && !sleeping) player->physicsTick(keysForPhysics, *chunkManager, autoJumpEnabled); }   // en una vagoneta el jugador va sentado y en la cama tendido: no se mueve solo
             Sound::init();
             healthState.isPlayer = true; healthState.difficulty = Options::get().difficulty;   // el daño depende de la dificultad
             Sound::setListener(player->x, player->y, player->z, player->yaw);
@@ -2696,7 +2890,7 @@ Weather::load();
                 tramplePrevValid = false;
             }
             { PROFSTEP("t liquids"); chunkManager->tickLiquids(); } // agua y lava: un tick del mundo por cada tick del juego
-            Redstone::tick(*chunkManager); // redstone: ticks programados y placas de presion
+            { PROFSTEP("t redstone"); Redstone::tick(*chunkManager); } // redstone: ticks programados y placas de presion
             { PROFSTEP("t pistons"); Pistons::tick(*chunkManager); }  // bloques empujados por pistones
             if (player->isOnGround() && !player->isSneaking() && (player->getTickMoveX() != 0.0f || player->getTickMoveZ() != 0.0f)) {
                 // Entity.moveEntity -> BlockRedstoneOre.onEntityWalking: la mena que se pisa se enciende
@@ -2704,7 +2898,7 @@ Weather::load();
                 const int ogy = (int)floorf(player->y - 1.62f + 1.5f - 0.2f);
                 Redstone::lightOre(*chunkManager, ogx, ogy, ogz);
             }
-            FallingBlocks::update(*chunkManager); // arena y grava cayendo
+            { PROFSTEP("t falling"); FallingBlocks::update(*chunkManager); } // arena y grava cayendo
             { PROFSTEP("t tnt"); TntManager::tick(*chunkManager); }       // TNT encendido: cae, parpadea y explota
             {   // flechas, bolas de nieve y huevos en vuelo; la flecha clavada del jugador se recoge al pisarla
                 // el jugador tambien es blanco de sus flechas (a los 5 ticks de vuelo) y de las del dispensador; dormido la caja mide 0,2
@@ -2744,7 +2938,9 @@ Weather::load();
                     }
                 }
                 // ItemMap.onUpdate: el mapa de la mano se asigna (primera vez) y explora el terreno de alrededor
-                if (!inventory->isSlotEmpty(selectedSlot) && inventory->getSlotType(selectedSlot) == BlockType::MAP && !healthState.dead) {
+                // 1.1: the minimap of the touch zone (when it is on, the map item stays blank: it is neither created nor explored)
+                Minimap::tick(*chunkManager, player->x, player->z, player->yaw, currentDimension, HotbarIcons::screenIfShown());
+                if (!Options::get().minimap && !inventory->isSlotEmpty(selectedSlot) && inventory->getSlotType(selectedSlot) == BlockType::MAP && !healthState.dead) {
                     int mapId = inventory->getSlotDurability(selectedSlot);
                     if (mapId <= 0) {
                         mapId = Maps::create((int)floorf(player->x), (int)floorf(player->z), currentDimension);
@@ -2757,7 +2953,7 @@ Weather::load();
                     bool animInBar = false;
                     for (int q = 0; q < Inventory::HOTBAR_SIZE; q++)
                         if (!inventory->isSlotEmpty(q) && (inventory->getSlotType(q) == BlockType::COMPASS || inventory->getSlotType(q) == BlockType::CLOCK)) animInBar = true;
-                    if (animInBar) HotbarIcons::render(*inventory, selectedSlot);
+                    if (animInBar) HotbarIcons::render(*inventory, selectedSlot, true);   // only the compass/clock slots are redrawn
                 }
                 FishingHook::tick(*chunkManager, player->x, player->y - player->getEyeDrop(1.0f), player->z,
                                   !inventory->isSlotEmpty(selectedSlot) && inventory->getSlotType(selectedSlot) == BlockType::FISHING_ROD, !healthState.dead);
@@ -2776,6 +2972,7 @@ Weather::load();
                     for (int i = 0; i < MAX_DROPPED_ITEMS; i++) {
                         if (!droppedItems[i].isActive()) {
                             droppedItems[i].spawn(dd.x, dd.y, dd.z, dd.type, true, dd.vx, dd.vy, dd.vz, dd.durability);
+                            droppedItems[i].setPickupDelay(0);   // 1.1: BlockDispenser.dispenseItem keeps EntityItem's default delay (0)
                             break;
                         }
                     }
@@ -2796,7 +2993,7 @@ Weather::load();
                 // el cactus de la Beta tiene la caja 1/16 más chica: se lo toca aunque se quede a unos centímetros
                 env.cactus = chunkManager->typeInBox(BlockType::CACTUS, px - 0.45f, py - 1.77f, pz - 0.45f, px + 0.45f, py + 0.17f, pz + 0.45f);
                 env.fallLanded = player->takeFallDistance();
-                healthState.enabled = healthDamageEnabled || Options::get().difficulty != 0;   // el toggle de daño solo vale en pacifico
+                healthState.enabled = !pseudoCreativeOn() && !Options::get().noDamage;   // el toggle de daño solo vale en pacifico; pseudo-creative: sin daño
                 healthState.armorPoints = inventory->getTotalArmorValue();   // la armadura puesta reduce el daño (EntityPlayer.damageEntity)
                 static bool wasInWater = false;
                 if (env.inWater && !wasInWater) Sound::splash(player->x, player->y - 1.0f, player->z, 0.8f);
@@ -2818,6 +3015,7 @@ Weather::load();
                 inventoryOpen = false;
                 craftingOpen = false;
                 consoleVisible = false;
+                if (debugMenuOpen) { debugMenuOpen = false; HotbarIcons::setSuppressed(false); }
                 videoSetMode(MODE_0_3D);
 
                 for (int s = 0; s < Inventory::SLOT_COUNT; s++) {   // tambien la armadura puesta
@@ -2943,6 +3141,7 @@ Weather::load();
                                 vz += (float)((rand() % 1000) - (rand() % 1000)) / 10000.0f;
                             }
                             droppedItems[i].spawn(sheepDrop.x, sheepDrop.y + yOff, sheepDrop.z, sheepDrop.type, true, vx, vy, vz, -1);
+                            droppedItems[i].setPickupDelay(10);   // 1.1: Entity.entityDropItem uses 10 ticks (the 40 of a player throw made mob drops slow to pick up)
                             break;
                         }
                     }
@@ -2979,7 +3178,7 @@ Weather::load();
                 }
             }
 
-            Furnace::tickAll(*chunkManager);
+            { PROFSTEP("t furnaces"); Furnace::tickAll(*chunkManager); }
             if (furnaceOpen && openFurnace && openFurnace->dirty) {
                 furnaceLitOpen = openFurnace->burnTime > 0;
                 CraftingScreen::showFurnaceTop(furnaceLitOpen, openFurnace, furnaceSelectedSlot);
@@ -2987,6 +3186,7 @@ Weather::load();
                 CraftingScreen::updateFurnaceAnim(openFurnace);   // solo llama y flecha, sin redibujar la pantalla
             }
 
+            { PROFSTEP("t items");
             for (int i = 0; i < MAX_DROPPED_ITEMS; i++) {
                 droppedItems[i].update(*chunkManager);
 
@@ -3020,14 +3220,10 @@ Weather::load();
                     }
                 }
             }
-
-	    // Los ítems sueltos que quedan quietos cerca de otro igual se juntan en una sola pila
-            for (int i = 0; i < MAX_DROPPED_ITEMS; i++) {
-                if (!droppedItems[i].isActive()) continue;
-                for (int j = i + 1; j < MAX_DROPPED_ITEMS; j++) {
-                    if (droppedItems[i].canMergeWith(droppedItems[j])) droppedItems[i].absorb(droppedItems[j]);
-                }
             }
+
+	    // 1.1: Beta 1.7.3's EntityItem never merges with other items on the ground (each drop stays its own entity, drawn as 1-4 copies
+	    // only when it is a stack, as RenderItem does). The merging of 1.0.x was removed; the entity cap was raised instead.
 
 	    PendingDrop pd;
             while (PendingDrops::pop(pd)) {
@@ -3072,11 +3268,13 @@ Weather::load();
                         breakNow = true;
                         clickInstant = true;
                     }
+                    // 1.1 pseudo-creative: any other block breaks on the next tick (one tick slower than tall grass, so a tap does not
+                    // break it by accident); the 5-tick pause after a break stays (PlayerControllerCreative.blockHitDelay)
                 } else {
                     BlockType targetType = miningChunk->getBlockType(miningXi, miningYi, miningZi);
                     BlockType equippedType = inventory->isSlotEmpty(selectedSlot) ? BlockType::AIR : inventory->getSlotType(selectedSlot);
                     if (targetType != BlockType::AIR) {
-                        miningDamage += getBlockStrength(targetType, equippedType, player->isOnGround(), hudHeadInWater);
+                        miningDamage += pseudoCreativeOn() ? 1.0f : getBlockStrength(targetType, equippedType, player->isOnGround(), hudHeadInWater);
                         {   // addBlockHitEffects: una particula sobre la cara apuntada cada 4 pasos
                             static int s_hitFx = 0;
                             if (++s_hitFx >= 4) {
@@ -3199,7 +3397,8 @@ Weather::load();
                     if (isLeavesBlock(brokenType) && equippedNow == BlockType::SHEARS) shouldDrop = true; // BlockLeaves.harvestBlock: con tijeras suelta la hoja
                     if (brokenType == BlockType::SNOW_LAYER && canHarvestBlock(brokenType, equippedNow)) shouldDrop = true;   // BlockSnow.harvestBlock: con pala suelta una bola de nieve
 
-                    if (brokenType == BlockType::CROPS) {   // BlockCrops.dropBlockAsItemWithChance: el trigo (maduro) y hasta 3 semillas
+                    const bool noDrops = pseudoCreativeOn();   // 1.1 pseudo-creative: the block itself drops nothing (as in creative; chest contents still spill)
+                    if (brokenType == BlockType::CROPS && !noDrops) {   // BlockCrops.dropBlockAsItemWithChance: el trigo (maduro) y hasta 3 semillas
                         int cropWheat, cropSeeds;
                         Partial::cropDrops(miningChunk->getLiquidMeta(miningXi, miningYi, miningZi), cropWheat, cropSeeds);
                         for (int q = 0; q < cropWheat + cropSeeds; q++) {
@@ -3225,6 +3424,7 @@ Weather::load();
                         dropType = BlockType::COBBLESTONE;
                     }
 
+                    if (noDrops) shouldDrop = false;
                     if (brokenType == BlockType::GLOWSTONE && shouldDrop) {
                         int dustCount = 2 + (rand() % 3); // BlockGlowStone.quantityDropped: 2 + nextInt(3)
                         for (int c = 0; c < dustCount; c++) {
@@ -3248,7 +3448,7 @@ Weather::load();
                                 }
                             }
                         }
-                    } else if (brokenType == BlockType::COAL_ORE && equippedIsPickaxe) {
+                    } else if (brokenType == BlockType::COAL_ORE && equippedIsPickaxe && !noDrops) {
                         int coalCount = 1 + (rand() % 3);
                         for (int c = 0; c < coalCount; c++) {
                             for (int i = 0; i < MAX_DROPPED_ITEMS; i++) {
@@ -3279,12 +3479,12 @@ Weather::load();
                     if (!inventory->isSlotEmpty(selectedSlot) && isTool(inventory->getSlotType(selectedSlot)) && !isHoeTool(inventory->getSlotType(selectedSlot)) &&
                         inventory->getSlotType(selectedSlot) != BlockType::FLINT_AND_STEEL && // el mechero no se gasta al picar
                         (inventory->getSlotType(selectedSlot) != BlockType::SHEARS || isLeavesBlock(brokenType))) { // las tijeras solo al romper hojas
-                        inventory->reduceDurability(selectedSlot, isSword(inventory->getSlotType(selectedSlot)) ? 2 : 1);
+                        if (!pseudoCreativeOn()) inventory->reduceDurability(selectedSlot, isSword(inventory->getSlotType(selectedSlot)) ? 2 : 1);
                         if (consoleVisible) { consoleDemoInit(); } else { HotbarIcons::render(*inventory, selectedSlot); }
                     }
 
                     miningChunk->breakBlockAt(miningXi, miningYi, miningZi, chunkManager);
-                    if (brokenType == BlockType::ICE && miningYi > 0) {   // BlockIce.harvestBlock: si debajo hay suelo o liquido, queda agua
+                    if (brokenType == BlockType::ICE && miningYi > 0 && !noDrops) {   // BlockIce.harvestBlock: si debajo hay suelo o liquido, queda agua (creative: no harvest)
                         const BlockType belowIce = miningChunk->getBlockType(miningXi, miningYi - 1, miningZi);
                         if (isMaterialSolid(belowIce) || isLiquidBlock(belowIce)) chunkManager->setBlockGlobal(brokenGx, miningYi, brokenGz, BlockType::WATER);
                     }
@@ -3334,6 +3534,7 @@ Weather::load();
 
             char metaPath[80];
             WorldSave::getBaseFilePath("meta.dat", metaPath);
+            meta.lastPlayed = (unsigned int)time(nullptr);   // 1.1: the date shown on the world list
             WorldSave::saveMetadata(meta, metaPath);
 
             { // dimensión actual: dim.dat vive en la carpeta del mundo, no en la de la dimensión
@@ -3369,6 +3570,7 @@ Weather::load();
 { char signPath[80]; WorldSave::getActiveFilePath("signs.dat", signPath); SignManager::saveToFile(signPath); }
 { char wolfPath[80]; WorldSave::getActiveFilePath("wolves.dat", wolfPath); HostileManager::saveWolves(wolfPath); }
 { char notePath[80]; WorldSave::getActiveFilePath("notes.dat", notePath); NoteBlocks::saveToFile(notePath); }
+{ char mmPath[80]; WorldSave::getActiveFilePath("minimap.dat", mmPath); Minimap::save(mmPath); }
 
             WorldSave::commitSession();
         }

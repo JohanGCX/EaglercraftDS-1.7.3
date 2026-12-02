@@ -8,37 +8,52 @@ static const unsigned char* s_foliage = FOLIAGE_TABLE;
 static unsigned char* s_custom = nullptr;   // las dos tablas de un texture pack (solo existe con un pack que las trae)
 
 // ColorizerGrass.getGrassColor: humedad *= temperatura; x = (1 - temperatura) * 255; y = (1 - humedad) * 255
-static void lookup(const unsigned char* table, float temperature, float humidity, u8& r, u8& g, u8& b) {
+// 1.1: the table position is turned into 8.8 fixed point once and the bilinear blend is done in integers (before: 12 software float
+// lerps per colour, two colours per column, also for every chunk loaded from the SD). The colours can differ by 1 from the float version.
+static void tablePos(float temperature, float humidity, int& base, int& u, int& v) {
     humidity *= temperature;
-    float fx = (1.0f - temperature) * 255.0f * (1.0f / 8.0f);
-    float fy = (1.0f - humidity) * 255.0f * (1.0f / 8.0f);
-    if (fx < 0.0f) fx = 0.0f;
-    if (fy < 0.0f) fy = 0.0f;
-    if (fx > 31.999f) fx = 31.999f;
-    if (fy > 31.999f) fy = 31.999f;
-    int i = (int)fx, j = (int)fy;
-    float u = fx - (float)i, v = fy - (float)j;
-    const unsigned char* p00 = table + (j * 33 + i) * 3;
-    const unsigned char* p10 = p00 + 3;
+    int qx = (int)((1.0f - temperature) * (255.0f * 256.0f / 8.0f));
+    int qy = (int)((1.0f - humidity) * (255.0f * 256.0f / 8.0f));
+    if (qx < 0) qx = 0;
+    if (qy < 0) qy = 0;
+    if (qx > 8191) qx = 8191;
+    if (qy > 8191) qy = 8191;
+    base = ((qy >> 8) * 33 + (qx >> 8)) * 3;
+    u = qx & 255;
+    v = qy & 255;
+}
+
+static void blend(const unsigned char* table, int base, int u, int v, u8& r, u8& g, u8& b) {
+    const unsigned char* p00 = table + base;
     const unsigned char* p01 = p00 + 33 * 3;
-    const unsigned char* p11 = p01 + 3;
-    float out[3];
+    int out[3];
     for (int c = 0; c < 3; c++) {
-        float a = (float)p00[c] + ((float)p10[c] - (float)p00[c]) * u;
-        float d = (float)p01[c] + ((float)p11[c] - (float)p01[c]) * u;
-        out[c] = a + (d - a) * v;
+        const int a = p00[c] * 256 + (p00[c + 3] - p00[c]) * u;   // Q8
+        const int d = p01[c] * 256 + (p01[c + 3] - p01[c]) * u;
+        out[c] = (a * 256 + (d - a) * v + 32768) >> 16;
     }
-    r = (u8)(out[0] + 0.5f);
-    g = (u8)(out[1] + 0.5f);
-    b = (u8)(out[2] + 0.5f);
+    r = (u8)out[0];
+    g = (u8)out[1];
+    b = (u8)out[2];
 }
 
 void ColorMaps::grass(float temperature, float humidity, u8& r, u8& g, u8& b) {
-    lookup(s_grass, temperature, humidity, r, g, b);
+    int base, u, v;
+    tablePos(temperature, humidity, base, u, v);
+    blend(s_grass, base, u, v, r, g, b);
 }
 
 void ColorMaps::foliage(float temperature, float humidity, u8& r, u8& g, u8& b) {
-    lookup(s_foliage, temperature, humidity, r, g, b);
+    int base, u, v;
+    tablePos(temperature, humidity, base, u, v);
+    blend(s_foliage, base, u, v, r, g, b);
+}
+
+void ColorMaps::both(float temperature, float humidity, u8* grassRgb, u8* foliageRgb) {
+    int base, u, v;
+    tablePos(temperature, humidity, base, u, v);
+    blend(s_grass, base, u, v, grassRgb[0], grassRgb[1], grassRgb[2]);
+    blend(s_foliage, base, u, v, foliageRgb[0], foliageRgb[1], foliageRgb[2]);
 }
 
 void ColorMaps::useDefault() {

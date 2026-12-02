@@ -16,7 +16,9 @@ namespace Weather {
 
     float rain(float partialTick);       // World.func_27162_g: 0 a 1
     float thunder(float partialTick);    // World.func_27166_f: 0 a 1 (ya multiplicado por la lluvia)
-    void debugToggle();              // depuracion: tormenta con rayos al instante, o despejado si ya llovia
+    void debugToggle();
+    bool rainingFlag();              // 1.1: WorldInfo.isRaining (the state the rain is moving to: on as soon as it starts)
+    void setRain(bool on);           // 1.1: debug menu: rain at once (no thunder), or clear              // depuracion: tormenta con rayos al instante, o despejado si ya llovia
     void clearAfterSleep();
     bool isRaining();                    // func_27161_C: lluvia > 0,2
     bool isThundering();                 // func_27160_B: tormenta > 0,9

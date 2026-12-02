@@ -7,15 +7,28 @@
 // Explosion.doExplosionA, la parte de las entidades (Beta 1.7.3), para cualquier criatura con una caja: dano segun la distancia y lo que se ve
 // del centro de la explosion (World.func_675_a), y el empuje. W debe ofrecer BlockType type(i, j, k) en celdas de mundo (la celda j cubre de j - 0,5 a j + 0,5).
 namespace ExplosionDamage {
+    // World.rayTraceBlocks == null, sampled every 0.25 blocks (t = n / steps). 1.1: in fixed point (16.16, relative to the start cell): one
+    // division per ray instead of a double division, 3 multiplies and 4 floors per sample (soft-float on the DS: ~1.5 ms per ray from a mob to
+    // the player, every tick, for every hostile near it). Consecutive samples in the same cell are looked up once. Rays longer than 32000
+    // blocks are not used.
     template <class W>
     inline bool lineClear(W& w, double x0, double y0, double z0, double x1, double y1, double z1) {
         const double dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
         const double len = sqrt(dx * dx + dy * dy + dz * dz);
         const int steps = (int)ceil(len / 0.25);
         if (steps < 2) return true;
+        const double yc = y0 + 0.5;   // AnimalAI::cellY: the cell j covers j - 0.5 .. j + 0.5
+        const int ix = (int)floor(x0), iy = (int)floor(yc), iz = (int)floor(z0);
+        int fx = (int)((x0 - (double)ix) * 65536.0), fy = (int)((yc - (double)iy) * 65536.0), fz = (int)((z0 - (double)iz) * 65536.0);
+        const double inv = 65536.0 / (double)steps;
+        const int sx = (int)floor(dx * inv + 0.5), sy = (int)floor(dy * inv + 0.5), sz = (int)floor(dz * inv + 0.5);
+        int li = 0x7FFFFFFF, lj = 0, lk = 0;
         for (int n = 1; n < steps; n++) {
-            const double t = (double)n / (double)steps;
-            if (isMaterialSolid(w.type((int)floor(x0 + dx * t), (int)floor(y0 + dy * t + 0.5), (int)floor(z0 + dz * t)))) return false;
+            fx += sx; fy += sy; fz += sz;
+            const int i = ix + (fx >> 16), j = iy + (fy >> 16), k = iz + (fz >> 16);
+            if (i == li && j == lj && k == lk) continue;
+            li = i; lj = j; lk = k;
+            if (isMaterialSolid(w.type(i, j, k))) return false;
         }
         return true;
     }

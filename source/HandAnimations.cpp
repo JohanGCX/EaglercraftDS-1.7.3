@@ -4,6 +4,8 @@
 #include "Texture.h"
 #include "Maps.h"
 #include "MapBg.h"
+#include "MapTexture.h"
+#include "Options.h"
 #include <nds.h>
 #include <math.h>
 
@@ -257,17 +259,23 @@ void drawBlockInHand(BlockType t, float brightness) {
     glTranslatef(-0.5f, -0.5f, -0.5f);
     setMaterial(r * brightness, g * brightness, b * brightness);
 
-    auto uv = [](const TextureCell& c, float& u0, float& u1, float& v0, float& v1) {
-        u0 = c.col * 16.0f; u1 = c.col * 16.0f + 15.99f;
-        v0 = c.row * 16.0f; v1 = c.row * 16.0f + 15.99f;
-    };
     float u0, u1, v0, v1;
 
     // Losas, escaleras y valla: varias cajas dentro de la celda (RenderBlocks.renderBlockOnInventory usa las cajas del bloque)
     float shape[9][6] = { { 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f } };
     int shapeCount = 1;
-    if (isStructureBlock(t) && t != BlockType::LADDER) shapeCount = Partial::shapeBoxes(t, t == BlockType::FENCE ? 12 : 0, shape);
+    if (t == BlockType::FENCE) shapeCount = Partial::inventoryFenceBoxes(shape);   // 1.1: two posts and two bars, as RenderBlocks.renderBlockOnInventory
+    else if (isStructureBlock(t) && t != BlockType::LADDER) shapeCount = Partial::shapeBoxes(t, 0, shape);
     for (int sb = 0; sb < shapeCount; sb++) {
+    // 1.1: RenderBlocks.renderXxxFace takes the part of the texture that matches the box (a slab side shows the lower half of the
+    // texture, a fence post a 4-texel strip). Before, every box showed the whole 16 x 16 cell squeezed into it. An axis that leaves 0..1
+    // (the fence bars) uses the whole cell, as the original does.
+    const float* bx = shape[sb];
+    auto span = [](float base, float lo, float hi, bool fromTop, float& o0, float& o1) {
+        if (lo < 0.0f || hi > 1.0f) { o0 = base; o1 = base + 15.99f; return; }
+        if (fromTop) { o0 = base + 16.0f - hi * 16.0f; o1 = base + 16.0f - lo * 16.0f - 0.01f; }
+        else         { o0 = base + lo * 16.0f;         o1 = base + hi * 16.0f - 0.01f; }
+    };
     glPushMatrix();
     glTranslatef(shape[sb][0], shape[sb][1], shape[sb][2]);
     glScalef(shape[sb][3] - shape[sb][0], shape[sb][4] - shape[sb][1], shape[sb][5] - shape[sb][2]);
@@ -275,7 +283,7 @@ void drawBlockInHand(BlockType t, float brightness) {
     glBegin(GL_QUADS);
 
     // renderBottomFace (y = 0)
-    uv(tc[0], u0, u1, v0, v1);
+    span(tc[0].col * 16.0f, bx[0], bx[3], false, u0, u1); span(tc[0].row * 16.0f, bx[2], bx[5], false, v0, v1);
     nrm(0.0f, -1.0f, 0.0f);
     tex(u0, v1); vtx(0, 0, 1);
     tex(u0, v0); vtx(0, 0, 0);
@@ -290,7 +298,7 @@ void drawBlockInHand(BlockType t, float brightness) {
         setMaterial(tr / 255.0f * brightness, tg / 255.0f * brightness, tb / 255.0f * brightness);
     }
     glBegin(GL_QUADS);
-    uv(tc[1], u0, u1, v0, v1);
+    span(tc[1].col * 16.0f, bx[0], bx[3], false, u0, u1); span(tc[1].row * 16.0f, bx[2], bx[5], false, v0, v1);
     nrm(0.0f, 1.0f, 0.0f);
     tex(u1, v1); vtx(1, 1, 1);
     tex(u1, v0); vtx(1, 1, 0);
@@ -303,7 +311,7 @@ void drawBlockInHand(BlockType t, float brightness) {
 
     glBegin(GL_QUADS);
     // renderEastFace (-Z)
-    uv(tc[2], u0, u1, v0, v1);
+    span(tc[2].col * 16.0f, bx[0], bx[3], false, u0, u1); span(tc[2].row * 16.0f, bx[1], bx[4], true, v0, v1);
     nrm(0.0f, 0.0f, -1.0f);
     tex(u1, v0); vtx(0, 1, in);
     tex(u0, v0); vtx(1, 1, in);
@@ -311,7 +319,7 @@ void drawBlockInHand(BlockType t, float brightness) {
     tex(u1, v1); vtx(0, 0, in);
 
     // renderWestFace (+Z)
-    uv(tc[3], u0, u1, v0, v1);
+    span(tc[3].col * 16.0f, bx[0], bx[3], false, u0, u1); span(tc[3].row * 16.0f, bx[1], bx[4], true, v0, v1);
     nrm(0.0f, 0.0f, 1.0f);
     tex(u0, v0); vtx(0, 1, 1.0f - in);
     tex(u0, v1); vtx(0, 0, 1.0f - in);
@@ -319,7 +327,7 @@ void drawBlockInHand(BlockType t, float brightness) {
     tex(u1, v0); vtx(1, 1, 1.0f - in);
 
     // renderNorthFace (-X)
-    uv(tc[4], u0, u1, v0, v1);
+    span(tc[4].col * 16.0f, bx[2], bx[5], false, u0, u1); span(tc[4].row * 16.0f, bx[1], bx[4], true, v0, v1);
     nrm(-1.0f, 0.0f, 0.0f);
     tex(u1, v0); vtx(in, 1, 1);
     tex(u0, v0); vtx(in, 1, 0);
@@ -327,7 +335,7 @@ void drawBlockInHand(BlockType t, float brightness) {
     tex(u1, v1); vtx(in, 0, 1);
 
     // renderSouthFace (+X)
-    uv(tc[5], u0, u1, v0, v1);
+    span(tc[5].col * 16.0f, bx[2], bx[5], false, u0, u1); span(tc[5].row * 16.0f, bx[1], bx[4], true, v0, v1);
     nrm(1.0f, 0.0f, 0.0f);
     tex(u0, v1); vtx(1.0f - in, 0, 1);
     tex(u1, v1); vtx(1.0f - in, 0, 0);
@@ -504,8 +512,27 @@ void drawMapHeld(int mapId, float sw, float eq, float pitchDS, float yawDS, floa
         mapQuad(x0 * P, y0 * P, x1 * P, y1 * P, 0.0f, cr * sc / 255, cg * sc / 255, cb * sc / 255);
     }
     // MapItemRenderer: el pixel (x, y) va de x a x+1 y de y a y+1
-    const u8* px = Maps::pixels(mapId);
-    if (px) {
+    // 1.1: with the minimap on, the map item stays blank (only the parchment): no exploration, no texture
+    const u8* px = Options::get().minimap ? nullptr : Maps::pixels(mapId);
+    int texSize = 0;
+    const int tex = px ? MapTexture::textureFor(mapId, texSize) : 0;
+    if (px) MapTexture::request(mapId);
+    if (tex) {   // 1.1: MapItemRenderer's texture, one quad (128 x 128 map pixels); the vertex colour gives the light, as for the strips
+        glEnd();
+        glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE);
+        glBindTexture(0, tex);
+        glColor3b((u8)sc, (u8)sc, (u8)sc);
+        const int tw = inttot16(texSize);
+        const float z = -0.008f, e = 128.0f * P;
+        glBegin(GL_QUADS);
+        GFX_TEX_COORD = TEXTURE_PACK(0, tw);  vtx(0.0f, e, z);
+        GFX_TEX_COORD = TEXTURE_PACK(tw, tw); vtx(e, e, z);
+        GFX_TEX_COORD = TEXTURE_PACK(tw, 0);  vtx(e, 0.0f, z);
+        GFX_TEX_COORD = TEXTURE_PACK(0, 0);   vtx(0.0f, 0.0f, z);
+        glEnd();
+        glBindTexture(0, 0);
+        glBegin(GL_QUADS);
+    } else if (px) {   // no VRAM for the texture: the strips of 1.0.x
         int grid = 64;
         if (mapRunCount(px, 64) > MAP_MAX_QUADS) grid = 32;
         const int k = 128 / grid;
@@ -795,6 +822,20 @@ void HandAnimations::renderItemThirdPerson(BlockType t, u8 light) {
         glRotatef(-90.0f, 1.0f, 0.0f, 0.0f);
         glRotatef(20.0f, 0.0f, 0.0f, 1.0f);
     }
+    renderItem(t, b, b);
+    glPopMatrix(1);
+    glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE | POLY_FOG);
+}
+
+// 1.1: RenderPlayer.renderSpecials: a block in the helmet slot (the pumpkin), 10/16 of a block around the head, its front (side 3) forward
+void HandAnimations::renderBlockOnHead(BlockType t, u8 light) {
+    const float b = brightnessOf(light);
+    glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE | POLY_FORMAT_LIGHT0 | POLY_FORMAT_LIGHT1);
+    glPushMatrix();
+    const float f = 10.0f / 16.0f;
+    glTranslatef(0.0f, -0.25f, 0.0f);
+    glRotatef(180.0f, 0.0f, 1.0f, 0.0f);
+    glScalef(f, -f, f);
     renderItem(t, b, b);
     glPopMatrix(1);
     glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE | POLY_FOG);

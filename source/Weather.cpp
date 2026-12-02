@@ -176,6 +176,16 @@ void Weather::debugToggle() {
     s_rain = s_prevRain = s_thunder = s_prevThunder = on ? 1.0f : 0.0f;
 }
 
+bool Weather::rainingFlag() { return s_active && s_raining; }
+
+void Weather::setRain(bool on) {
+    s_raining = on;
+    s_thundering = false;
+    s_rainTime = s_thunderTime = 12000;
+    s_rain = s_prevRain = on ? 1.0f : 0.0f;
+    s_thunder = s_prevThunder = 0.0f;
+}
+
 float Weather::rain(float pt) { return s_active ? s_prevRain + (s_rain - s_prevRain) * pt : 0.0f; }
 float Weather::thunder(float pt) { return s_active ? (s_prevThunder + (s_thunder - s_prevThunder) * pt) * rain(pt) : 0.0f; }
 bool Weather::isRaining() { return rain(1.0f) > 0.2f; }

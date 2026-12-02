@@ -6,3 +6,14 @@ build/
 
 # native alphakey (Linux/macOS), built by the Makefile
 tools/alphakey
+
+# 1.1: converted from graphics/nitro by the Makefile
+nitrofiles/gfx/
+
+# local only: the decompiled Beta 1.7.3 sources (Mojang's code, never publish) and old copies
+reference/
+backup/
+
+# output of the development tools
+tools/genbench/work/
+tools/guipreview/work/

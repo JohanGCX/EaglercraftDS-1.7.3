@@ -52,6 +52,7 @@ namespace HandAnimations {
     // Objeto en la mano del modelo en tercera persona (RenderBiped.renderEquippedItems). Se llama con la matriz del brazo derecho ya puesta.
     void setupWorldItemLights();                       // llamar con solo la matriz de la camara
     void renderItemThirdPerson(BlockType t, u8 light); // transformacion segun el tipo y dibujo
+    void renderBlockOnHead(BlockType t, u8 light);     // 1.1: RenderPlayer.renderSpecials, with the head's matrix already set
 
     // Nivel de luz (0..15) en un punto del mundo, como World.getBlockLightValue
     u8 lightLevelAt(const ChunkManager& cm, float x, float y, float z);

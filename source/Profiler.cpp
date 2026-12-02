@@ -1,6 +1,8 @@
+#include <string.h>
 #include "Profiler.h"
 #include <malloc.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include "Options.h"
 
 #ifndef PROF_SPIKE_PATH
@@ -40,7 +42,52 @@ static Spike spikes[MAX_SPIKES];
 static int spikeN = 0;
 static int ctxX = 0, ctxY = 0, ctxZ = 0, ctxDim = 0;
 
-void Prof::resetMinRam() { minFreeKB = 0xFFFFFFFF; }
+static unsigned long long genTotal[Prof::SLOT_COUNT] = {};
+static unsigned long long genLatency = 0;
+static u32 genChunks = 0;
+
+void Prof::resetMinRam() {
+    minFreeKB = 0xFFFFFFFF;
+    for (int i = 0; i < Prof::SLOT_COUNT; i++) genTotal[i] = 0;
+    genLatency = 0; genChunks = 0;
+}
+
+unsigned Prof::visibleChunks() { return genChunks; }
+
+void Prof::chunkVisible(u32 latencyTicks) { genChunks++; genLatency += latencyTicks; }
+
+void Prof::genText(char* buf, int size) {
+    // ms of CPU per visible chunk: c = columns (+cave prep), s = caves + structures, f = faces, l = sky light, b = display lists; then the
+    // average seconds from creation to the first image
+    if (genChunks == 0) { snprintf(buf, size, "gen/chunk --"); return; }
+    const unsigned long long per = (unsigned long long)genChunks * TICKS_PER_MS;
+    const unsigned lat10 = (unsigned)(genLatency * 10ULL / ((unsigned long long)genChunks * TICKS_PER_MS * 1000ULL));
+    snprintf(buf, size, "c%u s%u f%u l%u b%u %u.%us", (unsigned)(genTotal[GEN_COL] / per), (unsigned)(genTotal[GEN_STRUCT] / per),
+             (unsigned)(genTotal[FACES] / per), (unsigned)(genTotal[SKY] / per), (unsigned)(genTotal[DL_REBUILD] / per), lat10 / 10, lat10 % 10);
+}
+
+void Prof::printGenLine() {
+    char b[48];
+    genText(b, sizeof(b));
+    iprintf("%s\n", b);
+}
+
+unsigned long Prof::freeRamKB() {
+    struct mallinfo mi = mallinfo();
+    return ((unsigned long)(getHeapLimit() - getHeapEnd()) + mi.fordblks) / 1024;
+}
+
+static const int STAT_LINES = 96, STAT_LEN = 200;   // 18.8 KB, only with the log on
+static char* s_stats = nullptr;          // STAT_LINES x STAT_LEN, allocated the first time (only with the log on)
+static int s_statHead = 0, s_statCount = 0;
+
+void Prof::statLine(const char* text) {
+    if (!Options::get().spikeLog) return;
+    if (!s_stats) { s_stats = (char*)malloc(STAT_LINES * STAT_LEN); if (!s_stats) return; }
+    char* dst = s_stats + ((s_statHead + s_statCount) % STAT_LINES) * STAT_LEN;
+    snprintf(dst, STAT_LEN, "%s", text);
+    if (s_statCount < STAT_LINES) s_statCount++; else s_statHead = (s_statHead + 1) % STAT_LINES;   // full: the oldest goes
+}
 
 static const char* NAMES[Prof::SLOT_COUNT] = {
     "update", "column", "struct", "faces", "sky", "bands", "draw", "lod", "cull", "calls", "logic", "ents", "FRAME"
@@ -49,7 +96,10 @@ static const char* SHORT[PARTS] = { "upd", "col", "est", "car", "sky", "ban", "d
 
 void Prof::init() { cpuStartTiming(2); } // temporizadores 2 y 3 en cascada
 u32 Prof::now() { return cpuGetTiming(); }
-void Prof::add(int slot, u32 ticks) { frameAcc[slot] += ticks; }
+void Prof::add(int slot, u32 ticks) {
+    frameAcc[slot] += ticks;
+    if (slot >= GEN_COL && slot <= DL_REBUILD) genTotal[slot] += ticks;   // 1.1: generation statistics
+}
 
 void Prof::step(const char* label, u32 ticks) {
     if (ticks > frameStepTicks) { frameStepTicks = ticks; frameStepLabel = label; }
@@ -76,7 +126,7 @@ static void recordSpike(u32 frameTicks) {
     s.total = ms10(frameTicks);
     for (int i = 0; i < PARTS; i++) s.part[i] = ms10(frameAcc[i]);
     s.stepMs10 = ms10(frameStepTicks);
-    s.label = frameStepLabel ? frameStepLabel : "-";
+    s.label = frameStepLabel ? frameStepLabel : "-";   // step labels are string literals (the mob breakdown, MOB_PROF, uses one fixed buffer)
     s.x = ctxX; s.y = ctxY; s.z = ctxZ; s.dim = ctxDim;
 }
 
@@ -106,12 +156,14 @@ int Prof::spikeCount() { return spikeN; }
 
 // One line per spike, oldest first: game second, frame ms and each part, the heaviest step and where the player was
 bool Prof::flushSpikes() {
-    if (spikeN == 0) return true;
-    if (!Options::get().spikeLog) { spikeN = 0; return true; }   // spike log desactivado: se descartan
+    if (spikeN == 0 && s_statCount == 0) return true;
+    if (!Options::get().spikeLog) { spikeN = 0; s_statCount = 0; return true; }   // spike log desactivado: se descartan
     FILE* f = fopen(PROF_SPIKE_PATH, "a");
     if (!f) return false;
     static bool header = false;
     if (!header) { fprintf(f, "---- session ----\n"); header = true; }
+    for (int i = 0; i < s_statCount; i++) fprintf(f, "%s\n", s_stats + ((s_statHead + i) % STAT_LINES) * STAT_LEN);   // 1.1: status lines
+    s_statHead = 0; s_statCount = 0;
     for (int pass = 0; pass < spikeN; pass++) {   // orden por número de cuadro
         int k = -1;
         for (int i = 0; i < spikeN; i++) {
@@ -146,5 +198,12 @@ void Prof::print() {
     struct mallinfo mi = mallinfo();
     unsigned long freeKB = ((unsigned long)(getHeapLimit() - getHeapEnd()) + mi.fordblks) / 1024;
     if (freeKB < minFreeKB) minFreeKB = freeKB;
-    iprintf("\nFree RAM %lu KB\nMin RAM  %lu KB\n", freeKB, minFreeKB);
+    // Largest block a single allocation can get (fragmentation check): binary search with malloc/free, 1 KB steps
+    unsigned long lo = 0, hi = freeKB + 1;
+    while (lo + 1 < hi) {
+        const unsigned long mid = (lo + hi) / 2;
+        void* p = malloc(mid * 1024);
+        if (p) { free(p); lo = mid; } else hi = mid;
+    }
+    iprintf("\nFree RAM %lu KB  blk %lu KB\nMin RAM  %lu KB\n", freeKB, lo, minFreeKB);
 }

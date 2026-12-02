@@ -16,9 +16,9 @@ namespace {
     };
 
     // ModelRenderer.addBox + setRotationPoint
-    void make(Part& part, int tx, int ty, float x, float y, float z, int w, int h, int d, float px, float py, float pz) {
+    void make(Part& part, int tx, int ty, float x, float y, float z, int w, int h, int d, float px, float py, float pz, float inflate = 0.0f) {
         ModelBox::Face faces[6];
-        ModelBox::build(faces, tx, ty, x, y, z, w, h, d, 0.0f, 0, 0.125f);   // 1/8 de texel de recorte (TexturedQuad recorta 0,1)
+        ModelBox::build(faces, tx, ty, x, y, z, w, h, d, inflate, 0, 0.125f);   // 1/8 de texel de recorte (TexturedQuad recorta 0,1)
         for (int f = 0; f < 6; f++) {
             for (int k = 0; k < 4; k++) {
                 part.quads[f].px[k] = (s16)lroundf(faces[f].v[k].x * 256.0f);
@@ -41,6 +41,7 @@ namespace {
     enum { K_HEAD, K_BILL, K_CHIN, K_BODY, K_RLEG, K_LLEG, K_RWING, K_LWING, K_COUNT };
     Part s_chicken[K_COUNT];
     Part s_saddleSeat, s_saddleStrap;   // la silla del cerdo: color plano, sin textura (forma de saddle.png aproximada con 2 cajas)
+    Part s_saddleBody;                  // 1.1: ModelPig(0.5)'s body with saddle.png (the only part where saddle.png has texels)
     bool s_ready = false;
 
     // WorldProvider.generateLightBrightnessTable (b1.7.3)
@@ -145,6 +146,8 @@ void AnimalModel::init() {
     make(s_pig[P_LEG3],  0, 16, -2.0f, 0.0f, -2.0f, 4, 6, 4,   -3.0f, 18.0f, -5.0f);
     make(s_pig[P_LEG4],  0, 16, -2.0f, 0.0f, -2.0f, 4, 6, 4,    3.0f, 18.0f, -5.0f);
 
+    // 1.1: RenderPig.shouldRenderPass: the pig model inflated by 0.5 with saddle.png. Its texels are all on the body, so only the body is drawn
+    make(s_saddleBody, 28, 8, -5.0f, -10.0f, -7.0f, 10, 16, 8, 0.0f, 11.0f, 2.0f, 0.5f);
     // Silla (RenderPig + ModelPig(0.5), saddle.png): el asiento cubre la mitad de arriba del lomo y una correa le da la vuelta al cuerpo
     make(s_saddleSeat,  0, 0, -5.0f, -7.0f, -3.0f, 10, 7, 4,  0.0f, 11.0f, 2.0f);
     make(s_saddleStrap, 0, 0, -5.0f, -3.0f, -7.0f, 10, 1, 8,  0.0f, 11.0f, 2.0f);
@@ -218,7 +221,10 @@ void AnimalModel::draw(const Animal& a, float partialTick, unsigned char lightLe
         } else if (a.kind == KIND_PIG) {
             glBindTexture(0, Texture::pigTextureID);
             drawPig(swing, amount, hy, hp);
-            if (a.saddled) {
+            if (a.saddled && Texture::saddleTextureID) {
+                glBindTexture(0, Texture::saddleTextureID);
+                drawPart(s_saddleBody, PI_F * 0.5f, 0.0f, 0.0f);
+            } else if (a.saddled) {   // no VRAM for saddle.png
                 glBindTexture(0, 0);
                 drawFlat(s_saddleSeat, 150, 98, 52, v, gb);
                 drawFlat(s_saddleStrap, 96, 62, 34, v, gb);

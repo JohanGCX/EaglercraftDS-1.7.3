@@ -264,6 +264,13 @@ enum class BlockType : unsigned char {
     SAPLING_BIRCH      // retoño de abedul (terrain.png (15,4))
 };
 
+// 1.1: the most used type predicates are table lookups (blockTypeFlags, at the end of this file); the *Raw versions are the definitions
+inline bool isPartialBlock(BlockType t);
+inline bool isTorchBlock(BlockType t);
+inline bool isCrossPlant(BlockType t);
+inline bool isLightOpaque(BlockType t);
+inline int lightDim(BlockType t);
+
 // Bloques parciales (puertas, trampilla, cama): no llenan la celda, la forma sale de la metadata (PartialBlocks.h)
 inline bool isDoorBlock(BlockType t) { return t == BlockType::DOOR_WOOD || t == BlockType::DOOR_IRON; }
 inline bool isSignBlock(BlockType t) { return t == BlockType::SIGN_POST || t == BlockType::SIGN_WALL; }
@@ -310,11 +317,11 @@ inline BlockType slabOfDouble(BlockType t) { return (BlockType)((int)BlockType::
 inline BlockType doubleOfSlab(BlockType t) { return (BlockType)((int)BlockType::DOUBLE_SLAB_STONE + ((int)t - (int)BlockType::SLAB_STONE)); }
 inline bool isStairsBlock(BlockType t) { return t == BlockType::STAIRS_WOOD || t == BlockType::STAIRS_COBBLE; }
 inline bool isStructureBlock(BlockType t) { return isSlabBlock(t) || isStairsBlock(t) || t == BlockType::LADDER || t == BlockType::FENCE; }
-inline bool isPartialBlock(BlockType t) { return isStructureBlock(t) || isPistonBlock(t) || isDoorBlock(t) || t == BlockType::TRAPDOOR || t == BlockType::BED_BLOCK || isSignBlock(t) || t == BlockType::CAKE_BLOCK || t == BlockType::FARMLAND || t == BlockType::CROPS || isRedstoneComponent(t); }
+inline bool isPartialBlockRaw(BlockType t) { return isStructureBlock(t) || isPistonBlock(t) || isDoorBlock(t) || t == BlockType::TRAPDOOR || t == BlockType::BED_BLOCK || isSignBlock(t) || t == BlockType::CAKE_BLOCK || t == BlockType::FARMLAND || t == BlockType::CROPS || isRedstoneComponent(t); }
 
 // TORCH, la de siempre, es la antorcha SIN orientación (metadata 0): es el ítem del inventario y lo que traen los
 // mundos guardados antes de este cambio. Al cargar el chunk se orienta sola, como el updateTick del original.
-inline bool isTorchBlock(BlockType t) {
+inline bool isTorchBlockRaw(BlockType t) {
     return t == BlockType::TORCH || t == BlockType::TORCH_W || t == BlockType::TORCH_E ||
            t == BlockType::TORCH_N || t == BlockType::TORCH_S || t == BlockType::TORCH_F;
 }
@@ -348,7 +355,7 @@ inline bool isLavaBlock(BlockType t)  { return t == BlockType::LAVA  || t == Blo
 inline bool isLiquidBlock(BlockType t) { return isWaterBlock(t) || isLavaBlock(t); }
 // Plantas que se dibujan en cruz (dos planos): flores, hongos y caña de azúcar
 inline bool isSapling(BlockType t) { return t == BlockType::SAPLING_OAK || t == BlockType::SAPLING_SPRUCE || t == BlockType::SAPLING_BIRCH; }
-inline bool isCrossPlant(BlockType t) {
+inline bool isCrossPlantRaw(BlockType t) {
     return isSapling(t) || t == BlockType::ROSE || t == BlockType::DANDELION || t == BlockType::MUSHROOM_RED || t == BlockType::MUSHROOM_BROWN ||
            t == BlockType::SUGAR_CANE || t == BlockType::WEB;
 }
@@ -1024,15 +1031,15 @@ inline void getBlockTextures(BlockType type, TextureCell& top, TextureCell& side
 }
 
 // Luz del cielo que se pierde al atravesar el bloque (Block.lightOpacity): el agua y el hielo restan 3 por bloque
-inline int lightDim(BlockType type) {
+inline int lightDimRaw(BlockType type) {
     return (type == BlockType::WATER || type == BlockType::WATER_FLOW || type == BlockType::ICE) ? 3 : 0;
 }
 
-inline bool isLightOpaque(BlockType type) {
+inline bool isLightOpaqueRaw(BlockType type) {
     return type != BlockType::AIR && type != BlockType::TALLGRASS &&
-           type != BlockType::WATER && type != BlockType::WATER_FLOW && !isTorchBlock(type) && type != BlockType::FIRE && type != BlockType::PORTAL &&
+           type != BlockType::WATER && type != BlockType::WATER_FLOW && !isTorchBlockRaw(type) && type != BlockType::FIRE && type != BlockType::PORTAL &&
            type != BlockType::SNOW_LAYER && type != BlockType::DEAD_BUSH &&
-           !isCrossPlant(type) && !isPartialBlock(type) &&
+           !isCrossPlantRaw(type) && !isPartialBlockRaw(type) &&
            type != BlockType::GLASS && type != BlockType::ICE;
 }
 
@@ -1521,5 +1528,21 @@ inline bool materialBurns(BlockType t) {
            t == BlockType::BIRCH_LOG || t == BlockType::SPRUCE_LOG || t == BlockType::OAK_LEAVES ||
            t == BlockType::BIRCH_LEAVES || t == BlockType::SPRUCE_LEAVES;
 }
+
+// 1.1: one byte of flags per type, built the first time from the *Raw predicates. These run for every cell in the light flood fill,
+// the face masks and the meshing; a chain of up to ~25 comparisons becomes one table read.
+enum : unsigned char { BTF_PARTIAL = 1, BTF_TORCH = 2, BTF_CROSS = 4, BTF_LIGHT_OPAQUE = 8, BTF_LIGHT_DIM = 16 };
+extern unsigned char g_blockTypeFlags[256];   // BlockTypeFlags.cpp
+extern bool g_blockTypeFlagsReady;
+void initBlockTypeFlags();
+inline const unsigned char* blockTypeFlags() {
+    if (__builtin_expect(!g_blockTypeFlagsReady, 0)) initBlockTypeFlags();
+    return g_blockTypeFlags;
+}
+inline bool isPartialBlock(BlockType t) { return (blockTypeFlags()[(unsigned char)t] & BTF_PARTIAL) != 0; }
+inline bool isTorchBlock(BlockType t)   { return (blockTypeFlags()[(unsigned char)t] & BTF_TORCH) != 0; }
+inline bool isCrossPlant(BlockType t)   { return (blockTypeFlags()[(unsigned char)t] & BTF_CROSS) != 0; }
+inline bool isLightOpaque(BlockType t)  { return (blockTypeFlags()[(unsigned char)t] & BTF_LIGHT_OPAQUE) != 0; }
+inline int lightDim(BlockType t)        { return (blockTypeFlags()[(unsigned char)t] & BTF_LIGHT_DIM) ? 3 : 0; }
 
 #endif

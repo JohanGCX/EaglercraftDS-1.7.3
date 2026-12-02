@@ -2,6 +2,7 @@
 #define MOBCULL_H
 
 #include <math.h>
+#include <nds.h>
 
 // Mob performance helpers shared by SheepManager, AnimalManager and HostileManager (header only, no new globals in other headers).
 //  - Draw culling: main.cpp calls MobCull::set() once per rendered frame with the eye position and the look direction; the managers skip mobs that are
@@ -20,9 +21,13 @@ namespace MobCull {
 
     // Is a sphere of radius r centred at (x, y, z) possibly on screen? Conservative: a cone of about 60 degrees around the view axis
     // (the DS field of view is 70 vertical, ~87 horizontal, ~100 on the diagonal) plus the radius as margin.
+    // 1.1: the mobs are drawn before the terrain (main.cpp); once they (with the hand, the HUD and the player) fill this much of the GPU's
+    // vertex and polygon memory (6144 / 2048 per frame), the rest are not drawn, so the terrain keeps at least half of it
+    const int VERT_CAP = 3000, POLY_CAP = 1000;
     inline bool visible(float x, float y, float z, float r) {
         const State& s = state();
         if (!s.valid) return true;
+        if (GFX_VERTEX_RAM_USAGE > VERT_CAP || GFX_POLYGON_RAM_USAGE > POLY_CAP) return false;
         const float dx = x - s.x, dy = y - s.y, dz = z - s.z;
         const float d2 = dx * dx + dy * dy + dz * dz;
         if (d2 > s.maxDist2 + 2.0f * r * sqrtf(s.maxDist2) + r * r) return false;   // beyond the render distance (plus the radius)

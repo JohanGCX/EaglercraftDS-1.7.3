@@ -75,6 +75,17 @@ $(ALPHAKEY): | tools/alphakey.c
 # sin esto, la regla de alphakey (la primera del archivo) se volvia el objetivo por defecto y make no compilaba nada
 .DEFAULT_GOAL := $(BUILD)
 
+# 1.1: full-screen images (menus, inventories, logos, title panorama) are NOT compiled into the program. Each graphics/nitro/<name>.png
+# (with its <name>.grit next to it, picked up by grit on its own) becomes nitrofiles/gfx/<name>.img.bin + <name>.pal.bin, which ndstool
+# puts inside the .nds (NitroFS). The game reads them with ScreenImage only while they are shown, so they take no RAM the rest of the time.
+NITROGFX_PNG	:=	$(wildcard $(GRAPHICS)/nitro/*.png)
+export NITROGFX_BIN	:=	$(patsubst $(GRAPHICS)/nitro/%.png,$(CURDIR)/$(NITRO)/gfx/%.img.bin,$(NITROGFX_PNG))
+
+$(CURDIR)/$(NITRO)/gfx/%.img.bin : $(GRAPHICS)/nitro/%.png $(GRAPHICS)/nitro/%.grit
+	@mkdir -p $(NITRO)/gfx
+	@echo $(notdir $<) "-> nitro:/gfx/$*"
+	@grit $< -ftb -fh! -o$(NITRO)/gfx/$*
+
 export OUTPUT	:=	$(CURDIR)/$(TARGET)
 
 # ds_rules le pasa NITRO_FILES a ndstool (-d): todo lo que hay en nitrofiles/ queda dentro del .nds
@@ -127,14 +138,14 @@ export LIBPATHS	:=	$(foreach dir,$(LIBDIRS),-L$(dir)/lib)
 .PHONY: $(BUILD) clean
 
 #---------------------------------------------------------------------------------
-$(BUILD): $(ALPHAKEY)
+$(BUILD): $(ALPHAKEY) $(NITROGFX_BIN)
 	@[ -d $@ ] || mkdir -p $@
 	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
 
 #---------------------------------------------------------------------------------
 clean:
 	@echo clean ...
-	@rm -fr $(BUILD) $(TARGET).elf $(TARGET).nds
+	@rm -fr $(BUILD) $(TARGET).elf $(TARGET).nds $(NITRO)/gfx
 
 #---------------------------------------------------------------------------------
 else
@@ -144,7 +155,7 @@ DEPENDS	:=	$(OFILES:.o=.d)
 #---------------------------------------------------------------------------------
 # regla principal de compilación
 #---------------------------------------------------------------------------------
-$(OUTPUT).nds	:	$(OUTPUT).elf
+$(OUTPUT).nds	:	$(OUTPUT).elf $(NITROGFX_BIN)   # 1.1: a changed menu image (NitroFS) also rebuilds the .nds
 $(OUTPUT).elf	:	$(OFILES)
 # Los archivos fuente dependen de los headers generados por grit
 $(OFILES) : $(HFILES)
@@ -155,7 +166,7 @@ $(OFILES) : $(HFILES)
 # La memoria principal de la DS (4 MB) esta al limite: el codigo que no corre en el bucle caliente (menus, pantallas, redstone, guardado) va en -Os (mas chico)
 SMALL_OFILES := CraftingScreen.o InventoryScreen.o MenuFont.o TextKeyboard.o NewWorldMenu.o Options.o PauseScreen.o SettingsMenu.o SubScreenMenu.o TopScreenMenu.o \
                 WorldSelectMenu.o GameOverScreen.o MenuPanorama.o SignManager.o WorldSave.o Profiler.o Governor.o Furnace.o ChestStore.o Redstone.o Pistons.o \
-                NoteBlocks.o TntManager.o Dispenser.o Projectiles.o MinecartManager.o BoatManager.o PaintingManager.o PartialBlocks.o Music.o TexturePack.o TexturePackMenu.o Skins.o
+                NoteBlocks.o TntManager.o Dispenser.o Projectiles.o MinecartManager.o BoatManager.o PaintingManager.o PartialBlocks.o Music.o TexturePack.o TexturePackMenu.o Skins.o MapTexture.o PumpkinBlur.o Minimap.o DebugMenu.o InfoOverlay.o
 $(SMALL_OFILES) : CXXFLAGS += -Os
 
 #ARM_OFILES := PerlinNoise.o Noise.o Caves.o ColorMaps.o

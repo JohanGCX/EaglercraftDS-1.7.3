@@ -283,7 +283,8 @@ void SteveModel::draw(float feetX, float feetY, float feetZ, float yaw, float pi
     glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE | POLY_FOG);
     glMatrixMode(GL_MODELVIEW);
     glPushMatrix();
-        if (held != BlockType::AIR) HandAnimations::setupWorldItemLights();   // con solo la camara puesta
+        const bool pumpkinHead = armor && armor[0] == PUMPKIN_HEAD;
+        if (held != BlockType::AIR || pumpkinHead) HandAnimations::setupWorldItemLights();   // con solo la camara puesta
         if (sleeping) {
             // RenderPlayer.func_22016_b / func_22017_a: el modelo se corre 1,8 hacia los pies y se acuesta: giro de la cama, 90 sobre Z y 270
             static const float SHIFT_X[4] = { 0.0f, 1.8f, 0.0f, -1.8f };
@@ -312,11 +313,16 @@ void SteveModel::draw(float feetX, float feetY, float feetZ, float yaw, float pi
         glColor3b(v, (int)(v * gb), (int)(v * gb));
         for (int i = 0; i < PART_COUNT; i++) drawPart(s_part[i]);
 
-        if (armor) {   // RenderPlayer.setArmorModel: cada pieza con las partes que le tocan (color plano por material)
-            glBindTexture(0, 0);
+        if (armor) {   // RenderPlayer.setArmorModel: cada pieza con las partes que le tocan
+            // 1.1: with the Beta armor textures (armor/<material>_1.png for helmet, chest and boots, _2.png for leggings), the same UVs as
+            // the skin (ModelBiped(1.0) / ModelBiped(0.5) boxes). If a texture is missing (no VRAM), that piece keeps the old flat colour.
             for (int slot = 0; slot < 4; slot++) {
-                if (armor[slot] < 0) continue;
+                if (armor[slot] < 0 || armor[slot] == PUMPKIN_HEAD) continue;
+                const int mat = armor[slot] & 3, layer = (slot == 2) ? 1 : 0;
+                const int texId = Texture::armorTextureID[mat][layer];
                 Part* set = (slot == 2) ? s_armor05 : s_armor1;
+                if (texId) { glBindTexture(0, texId); glColor3b(v, (int)(v * gb), (int)(v * gb)); }
+                else glBindTexture(0, 0);
                 for (int i = 0; i < PART_COUNT; i++) {
                     bool show = false;
                     switch (slot) {
@@ -328,10 +334,21 @@ void SteveModel::draw(float feetX, float feetY, float feetZ, float yaw, float pi
                     if (!show) continue;
                     Part& a = set[i]; const Part& b = s_part[i];
                     a.rx = b.rx; a.ry = b.ry; a.rz = b.rz; a.px = b.px; a.py = b.py; a.pz = b.pz;
-                    const int fs = (slot == 2) ? 1 : 0;
-                    drawFlatPart(a, s_flat[fs][i], s_flatCount[fs][i], FLAT_COLORS[armor[slot] & 3], v, gb);
+                    if (texId) drawPart(a);
+                    else drawFlatPart(a, s_flat[layer][i], s_flatCount[layer][i], FLAT_COLORS[mat], v, gb);
                 }
             }
+        }
+
+        if (pumpkinHead) {   // 1.1: RenderPlayer.renderSpecials: the helmet-slot block on the head (bipedHead.postRender)
+            const Part& h = s_part[HEAD];
+            glPushMatrix();
+            glTranslatef(h.px / 16.0f, h.py / 16.0f, h.pz / 16.0f);
+            if (h.rz != 0.0f) glRotatef(h.rz * RAD_TO_DEG, 0.0f, 0.0f, 1.0f);
+            if (h.ry != 0.0f) glRotatef(h.ry * RAD_TO_DEG, 0.0f, 1.0f, 0.0f);
+            if (h.rx != 0.0f) glRotatef(h.rx * RAD_TO_DEG, 1.0f, 0.0f, 0.0f);
+            HandAnimations::renderBlockOnHead(BlockType::PUMPKIN, lightLevel);
+            glPopMatrix(1);
         }
 
         if (held != BlockType::AIR) {   // RenderBiped.renderEquippedItems: del brazo derecho a la mano

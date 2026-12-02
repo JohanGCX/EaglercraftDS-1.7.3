@@ -1,34 +1,24 @@
 #include "PauseScreen.h"
-#include <nds.h>
-#include "pauseMenu.h"
+#include "BetaGui.h"
 
-static int bgId = -1;
+// GuiIngameMenu.initGui with height 192: height / 4 - 16 = 32, so Back to game at +24, the Achievements / Stats row at +48, Options at +96
+// and Save and quit at +120. "Game menu" is drawn at y 40, as in the original.
+static BetaGui::Button s_buttons[4] = {
+    { PauseScreen::BTN_BACK,    28, 56, 200, 20, "Back to game", true },
+    { PauseScreen::BTN_SAVE,    28, 80, 200, 20, "Save game", true },
+    { PauseScreen::BTN_OPTIONS, 28, 128, 200, 20, "Options...", true },
+    { PauseScreen::BTN_QUIT,    28, 152, 200, 20, "Quit to title", true },
+};
 
-// La imagen puede salir de grit de dos formas segun su .grit: 8 bits con paleta (existe pauseMenuPalLen) o 16 bits sin paleta.
-// Este archivo vale para las dos: lo decide el preprocesador con lo que declare el .h generado.
+static void decorate(u16* fb) { BetaGui::drawCenteredString(fb, "Game menu", BetaGui::W / 2, 40, 0xFFFFFF); }
+
+static BetaGui::Screen s_screen = { s_buttons, 4, -1, BetaGui::BG_DIRT, decorate };
+
 void PauseScreen::show() {
-    videoSetModeSub(MODE_5_2D | DISPLAY_BG3_ACTIVE);
-    vramSetBankC(VRAM_C_SUB_BG);
-#ifdef pauseMenuPalLen
-    bgId = bgInitSub(3, BgType_Bmp8, BgSize_B8_256x256, 0, 0);
-    dmaCopy(pauseMenuPal, BG_PALETTE_SUB, pauseMenuPalLen);
-    decompress(pauseMenuBitmap, bgGetGfxPtr(bgId), LZ77Vram);
-#else
-    BG_PALETTE_SUB[0] = 0;   // fondo (backdrop) negro: mientras se escribe la imagen se ve negro, no el magenta del color 0 de otra paleta
-    bgId = bgInitSub(3, BgType_Bmp16, BgSize_B16_256x256, 0, 0);
-    if (pauseMenuBitmapLen == 256 * 192 * 2) dmaCopy(pauseMenuBitmap, bgGetGfxPtr(bgId), 256 * 192 * 2);   // sin comprimir
-    else decompress(pauseMenuBitmap, bgGetGfxPtr(bgId), LZ77Vram);                                          // comprimida (-gzl)
-    u16* pixels = (u16*)bgGetGfxPtr(bgId);
-    for (int i = 0; i < 256 * 192; i++) pixels[i] |= BIT(15);
-#endif
+    BetaGui::open(s_screen);
 }
 
-// Mismas posiciones que el menu principal (menu_nosave.png): x 51..204, y 38..63, 68..93, 98..123, 128..153
-PauseScreen::Button PauseScreen::touched(int touchX, int touchY) {
-    if (touchX < 51 || touchX > 204) return BTN_NONE;
-    if (touchY >= 38  && touchY <= 63)  return BTN_BACK;
-    if (touchY >= 68  && touchY <= 93)  return BTN_OPTIONS;
-    if (touchY >= 98  && touchY <= 123) return BTN_SAVE;
-    if (touchY >= 128 && touchY <= 153) return BTN_QUIT;
-    return BTN_NONE;
+PauseScreen::Button PauseScreen::update(u32 keysDown) {
+    const int id = BetaGui::update(s_screen, keysDown);
+    return id < 0 ? BTN_NONE : (Button)id;
 }

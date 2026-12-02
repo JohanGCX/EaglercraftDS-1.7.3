@@ -10,6 +10,12 @@ public:
     static const int CAP_CHUNKS = (2 * MAX_RADIUS + 1) * (2 * MAX_RADIUS + 1) + 3;
     static const int POOL_SPARE = 2;
     int chunkCount() const { return maxChunks; }
+    // 1.1: chunk mode change without reloading the world. The pool is allocated once for the largest mode the hardware runs (ds on a DS,
+    // dsi on a DSi), so a switch only changes the window: new chunks come in nearest first, the ones outside stay as a cache until
+    // their slot is needed. Returns the mode really applied.
+    int setChunkMode(int mode);
+    int chunkMode() const { return activeMode; }
+    bool nearChunksPending() const;   // 1.1: a chunk of the 3 x 3 around the player is missing or not drawable yet
     int poolKB() const { return (poolSize * (int)sizeof(Chunk)) / 1024; }   // RAM fija de todos los chunks del pozo (la consola la muestra)
     bool isSolidAt(float x, float y, float z) const;
     void drawAll(float playerX, float playerY, float playerZ, float lookDirX, float lookDirY, float lookDirZ);
@@ -28,10 +34,12 @@ public:
 
     // true solo cuando TODOS los chunks activos terminaron de generar
     bool isGenerationComplete() const;
+    int loadPercent(int radius = -1) const;   // 1.1: radius >= 0: only the chunks within that many of the centre (hot respawn: 1)
+    bool isNearComplete(int radius) const;    // 1.1: the chunks within 'radius' of the centre exist and are generated   // 1.1: the loading screen bar: how far the chunks isGenerationComplete waits for are, 0..100
 
     Chunk* getCenterChunk() const { return chunks[centerIndex]; }
     unsigned int getSeed() const { return seed; }
-    int saveModifiedChunks() const;
+    int saveModifiedChunks();   // 1.1: also finishes the queued saves of chunks already out of the window (they were lost on quit)
     bool isBlockPresentAt(float x, float y, float z) const;
     void forceFullRecalculation() const;
     BlockType getBlockTypeAt(float x, float y, float z) const;
@@ -99,7 +107,12 @@ private:
     // falls back to the linear scan. Every hint is checked against slotUsed/chunkPosX/chunkPosZ, so a stale entry can only cost
     // a scan, never return the wrong chunk (that is why nobody has to keep the table up to date).
     MC_HOT int findSlot(int cx, int cz) const;
-    mutable unsigned char chunkLookup[64] = {};   // index: ((cx & 7) << 3) | (cz & 7); a 7 x 7 window never collides with itself
+    mutable unsigned char chunkLookup[256] = {};   // index: ((cx & 15) << 4) | (cz & 15); an 11 x 11 window never collides with itself
+    // 1.1: chunks that are NOT loaded (the neighbours of the window edge, light and face queries past it) cost a full scan of every slot on
+    // each query. A miss is remembered with the slot layout version; any change of slotUsed / chunkPosX / chunkPosZ bumps the version.
+    struct SlotMiss { int cx, cz; unsigned int version; };
+    mutable SlotMiss slotMiss[256] = {};
+    unsigned int slotVersion = 1;
     int findOrCreateSlot(int cx, int cz, const int* protectX = nullptr, const int* protectZ = nullptr, int protectCount = 0);
     mutable Chunk* lastUsedChunk = nullptr;
     mutable int lastUsedChunkX = 0;
@@ -134,7 +147,37 @@ private:
     bool fillPending = false;   // los chunks de la ventana más allá de los primeros 3 x 3 se crean ya con el juego en marcha, no en la pantalla de carga
     Chunk* acquireChunk(int cx, int cz);
     void releaseChunk(Chunk* c);
-    void flushOnePendingSave();
+    void flushOnePendingSave();      // the whole save of one queued chunk, now (no free pool object)
+    // 1.1: queued saves are written in pieces, one per frame: open, 6 x 2 KB, close (before: the whole file in one frame, ~9 ms)
+    void stepPendingSave();
+    void finishCurrentSave();        // completes the save in progress at once
+    void finishSavesOf(int cx, int cz);   // before reading a chunk file: its queued or unfinished save goes first
+    // 1.1: chunk file being read in pieces (one per frame), see stepLoad
+    void stepLoad();
+    void cancelLoad();
+    int loadSlot = -1;
+    void* loadFile = nullptr;
+    int loadPiece = 0;
+    char loadName[96];
+    int activeMode = 1, poolMode = 1;   // 1.1: current chunk mode, and the mode the pool was sized for
+    bool forceRecenter = false;         // 1.1: the window changed: recompute the targets
+    void applyMode(int mode);
+    Chunk* saveCur = nullptr;
+    // 1.1: targets of the window move in progress (nearest first), created a few per frame
+    int recX[CAP_CHUNKS], recZ[CAP_CHUNKS];
+    int recCount = 0, recNext = 0, recCX = 0, recCZ = 0;
+    // 1.1: last horizontal look direction (from drawAll): chunks in front of the camera are generated before the ones behind it
+    float lastLookX = 0.0f, lastLookZ = 0.0f;
+    int lastLookX8 = 0, lastLookZ8 = 0;   // the same direction in 8.8 fixed point (priorityKey runs for every chunk every iteration)
+    int priorityKey(int ddx, int ddz) const {
+        const int d2 = ddx * ddx + ddz * ddz;
+        int key = 2 * d2;
+        const int dot = ddx * lastLookX8 + ddz * lastLookZ8;              // Q8
+        if (dot < 0 && dot * dot > 7864 * d2) key += 5;   // more than ~110 degrees off the view (0.12 in Q16): about one ring later
+        return key;
+    }
+    void* saveFile = nullptr;
+    int savePiece = 0;
 };
 
 #endif

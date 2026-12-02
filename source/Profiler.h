@@ -12,7 +12,17 @@ namespace Prof {
     void endFrame();
     void print();
     void setVerts(int v);
-    void resetMinRam();
+    void resetMinRam();   // 1.1: also restarts the generation statistics (genLine)
+    // 1.1: generation statistics for the debug screen: CPU time per chunk by stage (column, struct, faces, sky, bands, averaged over the
+    // chunks that became visible) and the average time from a chunk object being created to its first drawn image
+    void chunkVisible(u32 latencyTicks);
+    void printGenLine();
+    void genText(char* buf, int size);      // the same numbers as printGenLine, as text
+    unsigned long freeRamKB();
+    // 1.1: one status line per second (FPS, TPS, GPU, generation...), kept in RAM (the last 96) and written to spikes.txt with the spikes
+    // (when the debug screen opens or the game quits), only with the spikes.txt log option on
+    void statLine(const char* text);
+    unsigned visibleChunks();
 
     // Registro de picos: cada paso concreto (un árbol, un lago, una banda de luz...) avisa cuánto tardó; de cada cuadro se guarda el más pesado.
     // Los cuadros de 30 ms o más se anotan (los 48 peores) con el tiempo de cada parte, ese paso y dónde estaba el jugador.

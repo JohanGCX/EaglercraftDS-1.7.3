@@ -556,3 +556,17 @@ void PackImage::firstLine(const uint8_t* text, uint32_t len, char* out, int cap)
     while (n > 0 && out[n - 1] == ' ') n--;
     out[n] = 0;
 }
+
+void PackImage::secondLine(const uint8_t* text, uint32_t len, char* out, int cap) {
+    uint32_t i = 0;
+    int n = 0;
+    if (len >= 3 && text[0] == 0xEF && text[1] == 0xBB && text[2] == 0xBF) i = 3;
+    while (i < len && (text[i] == ' ' || text[i] == '\t' || text[i] == '\r' || text[i] == '\n')) i++;   // as firstLine
+    while (i < len && text[i] != '\n' && text[i] != '\r') i++;                                         // skip the first line
+    if (i < len && text[i] == '\r') i++;
+    if (i < len && text[i] == '\n') i++;
+    for (; i < len && text[i] != '\n' && text[i] != '\r' && n < cap - 1; i++)
+        if (text[i] >= 32 && text[i] < 127) out[n++] = (char)text[i];
+    while (n > 0 && out[n - 1] == ' ') n--;
+    out[n] = 0;
+}

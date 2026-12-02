@@ -1,5 +1,9 @@
 #include "Texture.h"
+#include "MapTexture.h"
+#include "PumpkinBlur.h"
+#include "ScreenImage.h"
 #include <nds.h>
+#include <stdio.h>
 #include "terrain.h"
 #include "char.h"   // char.png (la skin de Steve de la Beta), antes skin.png
 #include "items.h"
@@ -10,6 +14,7 @@
 #include "cow.h"
 #include "pig.h"
 #include "chicken.h"
+#include "saddle.h"
 #include "zombie.h"
 #include <string.h>
 #include "sign.h"
@@ -43,6 +48,7 @@ int Texture::boatTextureID = 0;
 int Texture::cowTextureID = 0;
 int Texture::pigTextureID = 0;
 int Texture::chickenTextureID = 0;
+int Texture::saddleTextureID = 0;
 int Texture::zombieTextureID = 0;
 int Texture::signTextureID = 0;
 int Texture::signFontTextureID = 0;
@@ -179,6 +185,15 @@ bool Texture::loadAnimalAtlases() {
     glBindTexture(0, chickenTextureID);
     if (glTexImage2D(0, 0, GL_RGB256, TEXTURE_SIZE_64, TEXTURE_SIZE_32, 0, TEXGEN_TEXCOORD | GL_TEXTURE_COLOR0_TRANSPARENT, (u8*)chickenBitmap) == 0) ok = false;   // la gallina si tiene transparencia (las patas)
     else glColorTableEXT(0, 0, 256, 0, 0, (u16*)chickenPal);
+    // 1.1: the pig's saddle (transparent outside the saddle). Optional: without VRAM for it the saddle keeps its flat-colour boxes
+    glGenTextures(1, &saddleTextureID);
+    glBindTexture(0, saddleTextureID);
+    if (glTexImage2D(0, 0, GL_RGB256, TEXTURE_SIZE_64, TEXTURE_SIZE_32, 0, TEXGEN_TEXCOORD | GL_TEXTURE_COLOR0_TRANSPARENT, (u8*)saddleBitmap) == 0) {
+        glDeleteTextures(1, &saddleTextureID);
+        saddleTextureID = 0;
+    } else {
+        glColorTableEXT(0, 0, 256, 0, 0, (u16*)saddlePal);
+    }
     return ok;
 }
 
@@ -274,6 +289,46 @@ bool Texture::loadSkyTextures() {
     return ok;
 }
 
+int Texture::armorTextureID[4][2] = { { 0, 0 }, { 0, 0 }, { 0, 0 }, { 0, 0 } };
+
+u8 Texture::armorBitmap[4][2][64 * 32] __attribute__((aligned(4)));
+u16 Texture::armorPal[4][2][256] __attribute__((aligned(4)));
+bool Texture::armorReady[4][2] = { { false, false }, { false, false }, { false, false }, { false, false } };
+
+void Texture::initArmorData() {
+    static const char* const NAMES[4] = { "leather", "iron", "diamond", "gold" };   // armorMaterial() order
+    for (int m = 0; m < 4; m++) {
+        for (int l = 0; l < 2; l++) {
+            char name[24];
+            snprintf(name, sizeof(name), "armor_%s_%d", NAMES[m], l + 1);
+            armorReady[m][l] = ScreenImage::readRaw(name, armorBitmap[m][l], 64 * 32, armorPal[m][l]) == 64 * 32;
+        }
+    }
+}
+
+bool Texture::loadArmorTextures() {
+    bool ok = true;
+    for (int m = 0; m < 4; m++) {
+        for (int l = 0; l < 2; l++) {
+            int& id = armorTextureID[m][l];
+            if (id != 0) continue;
+            if (!armorReady[m][l]) { ok = false; continue; }
+            DC_FlushRange(armorBitmap[m][l], sizeof(armorBitmap[m][l]));
+            DC_FlushRange(armorPal[m][l], sizeof(armorPal[m][l]));
+            glGenTextures(1, &id);
+            glBindTexture(0, id);
+            if (glTexImage2D(0, 0, GL_RGB256, TEXTURE_SIZE_64, TEXTURE_SIZE_32, 0, TEXGEN_TEXCOORD | GL_TEXTURE_COLOR0_TRANSPARENT, armorBitmap[m][l]) == 0) {
+                glDeleteTextures(1, &id);
+                id = 0;
+                ok = false;
+                continue;
+            }
+            glColorTableEXT(0, 0, 256, 0, 0, armorPal[m][l]);
+        }
+    }
+    return ok;
+}
+
 bool Texture::loadHostileAtlases() {
     bool ok = true;
     if (!loadHostile(zombieTextureID, zombieBitmap, zombiePal)) ok = false;
@@ -293,6 +348,7 @@ bool Texture::loadHostileAtlases() {
     if (!loadSignFont()) ok = false;
     loadSkyTextures();
     loadPaintingAtlas();   // si no cabe, los cuadros siguen en blanco plano (no cuenta como fallo)
+    if (!loadArmorTextures()) ok = false;   // 1.1: here so they are reloaded with the other entity textures after the title panorama
     return ok;
 }
 
@@ -301,11 +357,15 @@ bool Texture::loadHostileAtlases() {
 static bool s_entityUnloaded = false;
 
 void Texture::unloadEntityTextures() {
+    MapTexture::release();   // 1.1: the held-map texture (allocated again the next time a map is held)
+    PumpkinBlur::release();  // 1.1: the pumpkin blur (allocated again while a pumpkin is worn)
     if (s_entityUnloaded) return;
-    int* ids[24] = { &skySunTextureID, &skyMoonTextureID, &paintingTextureID, &sheepTextureID, &cartTextureID, &boatTextureID, &cowTextureID, &pigTextureID, &chickenTextureID,
+    int* ids[33] = { &saddleTextureID, &armorTextureID[0][0], &armorTextureID[0][1], &armorTextureID[1][0], &armorTextureID[1][1],
+                     &armorTextureID[2][0], &armorTextureID[2][1], &armorTextureID[3][0], &armorTextureID[3][1],   // 1.1
+                     &skySunTextureID, &skyMoonTextureID, &paintingTextureID, &sheepTextureID, &cartTextureID, &boatTextureID, &cowTextureID, &pigTextureID, &chickenTextureID,
                      &zombieTextureID, &skeletonTextureID, &spiderTextureID, &spidereyesTextureID, &creeperTextureID, &pigzombieTextureID,
                      &ghastTextureID, &ghastfireTextureID, &slimeTextureID, &squidTextureID, &wolfTextureID, &wolfangryTextureID, &wolftameTextureID, &signTextureID, &signFontTextureID };
-    for (int i = 0; i < 24; i++) {
+    for (int i = 0; i < 33; i++) {
         if (*ids[i] != 0) glDeleteTextures(1, ids[i]);
         *ids[i] = 0;
     }
@@ -326,4 +386,24 @@ void Texture::reloadEntityTextures() {
     loadBoatAtlas();
     loadAnimalAtlases();
     loadHostileAtlases();
+}
+
+// Debug screen: walks libnds' texture allocator (glGlob->vramBlocks[0] spans banks A..D) and counts the free space that lies in banks
+// currently mapped as texture memory. "largest" is the biggest single free block, i.e. the biggest texture that would still fit.
+void Texture::vramStats(int& freeKB, int& largestKB) {
+    u32 freeBytes = 0, largest = 0;
+    const u32 cr = VRAM_CR;   // control bytes of banks A, B, C, D
+    const s_vramBlock* mb = glGlob->vramBlocks[0];
+    for (const s_SingleBlock* b = mb ? mb->firstBlock : nullptr; b; b = b->node[1]) {
+        if (b->indexOut) continue;   // allocated
+        const u32 start = (u32)b->AddrSet, end = start + b->blockSize;
+        for (int bank = 0; bank < 4; bank++) {
+            if (((cr >> (bank * 8)) & 0x83) != 0x83) continue;   // enabled + texture mode
+            const u32 bs = (u32)VRAM_A + (u32)bank * 0x20000, be = bs + 0x20000;
+            const u32 s0 = start > bs ? start : bs, e0 = end < be ? end : be;
+            if (e0 > s0) { freeBytes += e0 - s0; if (e0 - s0 > largest) largest = e0 - s0; }
+        }
+    }
+    freeKB = (int)(freeBytes / 1024);
+    largestKB = (int)(largest / 1024);
 }

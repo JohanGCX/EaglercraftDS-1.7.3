@@ -75,6 +75,7 @@ void Sound::setListener(float x, float y, float z, float yawDeg) {
 }
 
 Sound::Group Sound::groupOf(BlockType t) {
+    if (isTorchBlock(t)) return G_WOOD;   // 1.1: BlockTorch and BlockRedstoneTorch use soundWoodFootstep
     switch (t) {
         case BlockType::OAK_LOG: case BlockType::BIRCH_LOG: case BlockType::SPRUCE_LOG:
         case BlockType::WOOD_PLANKS: case BlockType::CRAFTING_TABLE: case BlockType::CHEST:

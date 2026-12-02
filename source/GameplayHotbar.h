@@ -1,10 +1,13 @@
 #ifndef GAMEPLAYHOTBAR_H
 #define GAMEPLAYHOTBAR_H
 
+#include <nds/ndstypes.h>
+
 // Zonas tactiles de la pantalla de abajo en juego (ingamesubscreen.png)
 class GameplayHotbar {
 public:
-    static void show(); // dibuja el bitmap de la hotbar en la pantalla inferior
+    static u16* compose();  // 1.1: clean background in the RAM back buffer (returned); draw on it, then present()
+    static void present();  // copies the back buffer to the bottom screen right after a vblank
 
     static bool isButton1Touched(int touchX, int touchY); // crafteo
     static bool isButton2Touched(int touchX, int touchY); // inventario

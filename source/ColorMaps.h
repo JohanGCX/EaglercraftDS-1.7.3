@@ -12,6 +12,7 @@ namespace ColorMaps {
 
     void grass(float temperature, float humidity, u8& r, u8& g, u8& b);
     void foliage(float temperature, float humidity, u8& r, u8& g, u8& b);
+    void both(float temperature, float humidity, u8* grassRgb, u8* foliageRgb);   // 1.1: both colours, one table position
 
     // Tablas del pack (se copian a un bloque de memoria propio de 6,5 KB); nullptr = la de siempre para ese mapa
     bool setCustom(const u8* grassTable, const u8* foliageTable);

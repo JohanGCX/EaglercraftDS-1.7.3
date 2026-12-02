@@ -1,3 +1,6 @@
+#include <stdio.h>
+#include "Profiler.h"
+#include "MobProf.h"
 #include "PartialBlocks.h"
 #include "SheepManager.h"
 #include "ExplosionDamage.h"
@@ -124,11 +127,37 @@ int SheepManager::count() {
     return n + AnimalManager::count() + HostileManager::count();
 }
 
+// 1.1: the profiler label of the mob tick (main.cpp's "t mobs" step), with its breakdown in tenths of a millisecond: h hostiles, a animals,
+// s sheep (and spawning), c the push between mobs, then calls:time of the A* (p), the line-of-sight rays (r) and the collision moves (m)
+static char s_profLabel[56] = "t mobs";
+static u32 s_tH = 0, s_tA = 0, s_tC = 0;
+static void tickImpl(const ChunkManager& cm, float px, float py, float pz, bool playerAlive);
+
+const char* SheepManager::profLabel() { return s_profLabel; }
+
 void SheepManager::tick(const ChunkManager& cm, float px, float py, float pz, bool playerAlive) {
+#if !MOB_PROF
+    tickImpl(cm, px, py, pz, playerAlive);
+    return;
+#endif
+    MobProf::Counters& k = MobProf::c();
+    k = MobProf::Counters();
+    s_tH = s_tA = s_tC = 0;
+    const u32 t0 = Prof::now();
+    tickImpl(cm, px, py, pz, playerAlive);
+    const u32 total = Prof::now() - t0;
+    auto ms10 = [](u32 t) { return (unsigned)((t * 10u + 16757u) / 33514u); };
+    snprintf(s_profLabel, sizeof(s_profLabel), "h%u n%u q%u/%u/%u/%u a%u s%u p%u:%u r%u:%u m%u:%u",
+             ms10(s_tH), (unsigned)k.hN, ms10(k.q[0]), ms10(k.q[1]), ms10(k.q[2]), ms10(k.q[3]), ms10(s_tA), ms10(total - s_tH - s_tA - s_tC),
+             (unsigned)k.pathN, ms10(k.path), (unsigned)k.rayN, ms10(k.ray), (unsigned)k.moveN, ms10(k.move));
+}
+
+static void tickImpl(const ChunkManager& cm, float px, float py, float pz, bool playerAlive) {
+    using namespace SheepManager;
     MobCull::nextTick();   // one 20 Hz tick for the far-AI throttling of every manager
-    HostileManager::tick(cm, px, py, pz, playerAlive);   // los hostiles corren en las dos dimensiones
-    if (!s_enabled) { collideAll(); return; }
-    AnimalManager::tick(cm, px, py, pz);
+    { const u32 t = Prof::now(); HostileManager::tick(cm, px, py, pz, playerAlive); s_tH = Prof::now() - t; }   // los hostiles corren en las dos dimensiones
+    if (!s_enabled) { const u32 t = Prof::now(); collideAll(); s_tC = Prof::now() - t; return; }
+    { const u32 t = Prof::now(); AnimalManager::tick(cm, px, py, pz); s_tA = Prof::now() - t; }
     CMWorld w(cm);
     const int pcx = SheepAI::chunkOf(px), pcz = SheepAI::chunkOf(pz);
     const SheepAI::PlayerPos pl = { (double)px, (double)py, (double)pz, true };
@@ -172,7 +201,9 @@ void SheepManager::tick(const ChunkManager& cm, float px, float py, float pz, bo
             }
         }
     }
+    const u32 tc = Prof::now();
     collideAll();
+    s_tC = Prof::now() - tc;
 }
 
 bool SheepManager::popDrop(Drop& out) {
