@@ -2738,12 +2738,14 @@ Weather::load();
             if (el >= 33513982u) {
                 s_statSeconds++;
                 const unsigned fps10 = (unsigned)((u64)s_statDraws * 335139820ull / el), tps10 = (unsigned)((u64)s_statTicks * 335139820ull / el);
-                char gen[48], st[48], line[160];
+                char gen[48], st[48], line[200];
                 Prof::genText(gen, sizeof(gen));
                 Chunk::structText(st, sizeof(st));
-                snprintf(line, sizeof(line), "s=%lu fps=%u.%u tps=%u.%u P=%d V=%d det=%d ram=%luK dl=%dK | %s | %s | %s | x=%d y=%d z=%d",
+                int lodFb, dlFails, lodFbMs10;
+                Chunk::drawStats(lodFb, dlFails, lodFbMs10);
+                snprintf(line, sizeof(line), "s=%lu fps=%u.%u tps=%u.%u P=%d V=%d det=%d ram=%luK dl=%dK lf=%d/%d.%ums af=%d | %s | %s | %s | x=%d y=%d z=%d",
                          (unsigned long)s_statSeconds, fps10 / 10, fps10 % 10, tps10 / 10, tps10 % 10, s_statPolyPeak, s_statVertPeak,
-                         (int)Chunk::detailDistance(), Prof::freeRamKB(), Chunk::getDisplayListBytes() / 1024, gen, st,
+                         (int)Chunk::detailDistance(), Prof::freeRamKB(), Chunk::getDisplayListBytes() / 1024, lodFb, lodFbMs10 / 10, lodFbMs10 % 10, dlFails, gen, st,
                          Options::get().renderQuality == 1 ? "intelligent" : "max", (int)floorf(player->x), (int)floorf(player->y), (int)floorf(player->z));
                 Prof::statLine(line);
                 s_statDraws = s_statTicks = 0; s_statPolyPeak = s_statVertPeak = 0; s_statStart = nowT;
@@ -2924,7 +2926,7 @@ Weather::load();
                     static int peacefulTimer = 0;
                     if (++peacefulTimer >= 20) { peacefulTimer = 0; Health::heal(healthState, 1); }
                 }
-                if (currentDimension == 0 && !healthState.dead) Spawners::tick(*chunkManager, player->x, player->y, player->z);   // generadores de monstruos de las mazmorras
+                if (currentDimension == 0 && !healthState.dead) { PROFSTEP("t spawners"); Spawners::tick(*chunkManager, player->x, player->y, player->z); }   // generadores de monstruos de las mazmorras
                 {
                     float sx, sy, sz;
                     while (Weather::popStrike(sx, sy, sz)) {
@@ -3042,7 +3044,7 @@ Weather::load();
 
             // Ovejas: movimiento, aparición y desaparición (SheepManager); lo que sueltan al morir pasa a ser ítems en el suelo
             SheepManager::setHeld(inventory->isSlotEmpty(selectedSlot) ? BlockType::AIR : inventory->getSlotType(selectedSlot));
-            { PROFSTEP("t mobs"); SheepManager::tick(*chunkManager, player->x, player->y, player->z, !healthState.dead); }
+            { PROFSTEP(SheepManager::profLabel()); SheepManager::tick(*chunkManager, player->x, player->y, player->z, !healthState.dead); }
             if (!healthState.dead && !AnimalManager::isRiding()) {   // empuje mutuo con todos los mobs (Entity.applyEntityCollision): no se amontonan en el mismo punto
                 float pvx, pvz;
                 SheepManager::pushWithPlayer(player->x, player->y, player->z, pvx, pvz);
@@ -3449,7 +3451,7 @@ Weather::load();
                             }
                         }
                     } else if (brokenType == BlockType::COAL_ORE && equippedIsPickaxe && !noDrops) {
-                        int coalCount = 1 + (rand() % 3);
+                        const int coalCount = 1;   // BlockOre.quantityDropped: one coal per ore (the 1-3 was a leftover debug drop)
                         for (int c = 0; c < coalCount; c++) {
                             for (int i = 0; i < MAX_DROPPED_ITEMS; i++) {
                                 if (!droppedItems[i].isActive()) {
