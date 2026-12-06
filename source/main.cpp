@@ -26,6 +26,7 @@
 #include "Maps.h"
 #include "MapTexture.h"
 #include "PumpkinBlur.h"
+#include "McpeTouch.h"
 #include "Minimap.h"
 #include "DebugMenu.h"
 #include "InfoOverlay.h"
@@ -1781,6 +1782,7 @@ Weather::load();
                                      (keys_held & Controls::key(Controls::LOOK_UP)) != 0, (keys_held & Controls::key(Controls::LOOK_DOWN)) != 0);
             if (controlMode == 1) {
                 player->handleTouch(false, touchXY.px, touchXY.py);
+                McpeTouch::reset();
             } else {
                 bool inGroundArea = GameplayHotbar::isTouchZone(touchXY.px, touchXY.py);
                 if (touching && inGroundArea) {
@@ -1788,9 +1790,17 @@ Weather::load();
                 } else {
                     player->handleTouch(false, touchXY.px, touchXY.py);
                 }
+                // 1.1.1: MCPE Touch (Controls): hold to break, tap to place; the camera keeps following the drag (McpeTouch.h)
+                if (Options::get().mcpeTouch) {
+                    const float mx = player->getTickMoveX(), my = player->getTickMoveY(), mz = player->getTickMoveZ();
+                    McpeTouch::update(touching && inGroundArea, touchXY.px, touchXY.py, mx * mx + my * my + mz * mz > 0.01f);
+                } else {
+                    McpeTouch::reset();
+                }
             }
         } else {
             player->handleTouch(false, touchXY.px, touchXY.py); // resetea estado, evita saltos al cerrar
+            McpeTouch::reset();
         }
 
 	if (inventoryOpen && !furnaceOpen && !chestOpen) {
@@ -2024,16 +2034,27 @@ Weather::load();
             else if (paintTarget >= 0) { sheepTarget = -1; cartTarget = -1; boatTarget = -1; }
         }
 
+        // 1.1.1: MCPE Touch: the touch zone's breaking and taps become presses of the break and place keys, on two bits no button uses.
+        // A tap (Pocket Edition's BAI_BUILD | BAI_ATTACK) hits a mob or a painting in the crosshair, and otherwise places / uses (carts and
+        // boats: ride / use, as the place key)
+        const u32 MCPE_BREAK = 1u << 30, MCPE_PLACE = 1u << 29;
+        if (!uiBlocking && controlMode == 0 && Options::get().mcpeTouch) {
+            const McpeTouch::State& mt = McpeTouch::s();
+            if (mt.breakDown) keys_down |= MCPE_BREAK;
+            if (mt.breakHeld) keys_held |= MCPE_BREAK;
+            if (mt.tap) keys_down |= (sheepTarget >= 0 || paintTarget >= 0) ? MCPE_BREAK : MCPE_PLACE;
+        }
+
         // PlayerController.clickBlock -> World.onBlockHit: al hacer clic sobre un bloque, el fuego que hay delante de esa cara se apaga
-        if (!uiBlocking && hit.hit && (keys_down & Controls::key(Controls::BREAK))) {
+        if (!uiBlocking && hit.hit && (keys_down & (Controls::key(Controls::BREAK) | MCPE_BREAK))) {
             int xdx, xdy, xdz;
             getFaceOffset(hit.face, xdx, xdy, xdz);
             chunkManager->extinguishFire(hit.chunk->getChunkX() * WorldConfig::SIZE_X + hit.blockXi + xdx, hit.blockYi + xdy,
                                          hit.chunk->getChunkZ() * WorldConfig::SIZE_Z + hit.blockZi + xdz);
         }
 
-        u32 breakKey = Controls::key(Controls::BREAK);
-        u32 placeKey = Controls::key(Controls::PLACE);
+        u32 breakKey = Controls::key(Controls::BREAK) | MCPE_BREAK;
+        u32 placeKey = Controls::key(Controls::PLACE) | MCPE_PLACE;
 
         bool breakHeld = !uiBlocking && ((keys_held & breakKey) != 0) && sheepTarget < 0 && cartTarget < 0 && boatTarget < 0 && paintTarget < 0;   // apuntando a una oveja o una vagoneta no se pica el bloque de atrás
 	if (!uiBlocking && (keys_down & breakKey)) {
@@ -2549,6 +2570,14 @@ Weather::load();
 
             HealthHud::draw(healthState, healthState.armorPoints, hudHeadInWater);   // barra de armadura sobre los corazones
 
+            // GuiIngame.renderPumpkinBlur (in front of the hand, under the HUD). 1.1.1: sent before the world, like the hand and the HUD,
+            // so it is never among the polygons the GPU drops when the terrain fills its memory (it flickered). It writes depth
+            // (PumpkinBlur.cpp), so the world's translucent polygons sent after it stay behind it.
+            if (pumpkinOnHead && !thirdPerson) {
+                PumpkinBlur::request();
+                pumpkinBlurDrawn = PumpkinBlur::draw();
+            }
+
 	    if (!healthState.dead && !sleeping) {
             HealthHud::pushOverlayProjection();   // 1.1: in front of the hand and of the pumpkin blur, as the GUI
             glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(9));
@@ -2652,10 +2681,6 @@ Weather::load();
             if (healthState.fire > 0 && thirdPerson && !sleeping) HostileModel::drawFire(steveX, steveFeetY, steveZ, 0.6f, 1.8f);
             if (healthState.dead) drawDeathOverlay();
             if (sleepTimer > 0) drawSleepOverlay(Sleeping::overlayAmount(sleepTimer, partialTick) * (thirdPerson ? 0.4f : 1.0f));   // GuiIngame: el velo oscuro al dormir y al despertar (en tercera persona mas claro, para ver al jugador tendido)
-            if (pumpkinOnHead && !thirdPerson) {   // GuiIngame.renderPumpkinBlur: before the portal overlay, under the HUD
-                PumpkinBlur::request();
-                pumpkinBlurDrawn = PumpkinBlur::draw();
-            }
             if (timeInPortal > 0.0f) drawPortalOverlay(timeInPortal);
 
             Prof::add(Prof::ENTS, Prof::now() - entsStartTicks);
@@ -3020,7 +3045,8 @@ Weather::load();
                 if (debugMenuOpen) { debugMenuOpen = false; HotbarIcons::setSuppressed(false); }
                 videoSetMode(MODE_0_3D);
 
-                for (int s = 0; s < Inventory::SLOT_COUNT; s++) {   // tambien la armadura puesta
+                // 1.1.1: Keep Inventory (debug option): nothing is dropped, the inventory and the armor stay for the respawn
+                for (int s = 0; s < Inventory::SLOT_COUNT && !Options::get().keepInventory; s++) {   // tambien la armadura puesta
                     if (inventory->isSlotEmpty(s)) continue;
                     const BlockType t = inventory->getSlotType(s);
                     const bool tool = hasDurability(t);

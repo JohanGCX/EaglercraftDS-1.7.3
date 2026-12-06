@@ -10,6 +10,7 @@
 #include <nds.h>
 #include "IconDraw.h"
 #include "ScreenImage.h"
+#include "SlotSelector.h"
 
 static u16* s_fb = nullptr;   // where the slot drawing goes: the RAM back buffer (full redraw) or the VRAM (partial update)
 
@@ -21,35 +22,8 @@ extern bool inventoryOpen;
 
 static void drawSlotIcon(int slotIndex, BlockType type) { IconDraw::draw(s_fb, 4 + slotIndex * 28, 4, 24, type); }
 
-static void drawSelectionBox(int slotIndex) {
-    u16* fb = s_fb;
-
-    // Mismo origen que los íconos (4px desde arriba/izquierda), con un
-    // pequeño margen alrededor del ícono de 23x23
-    const int PADDING = 2;   // margen entre el ícono y el recuadro
-    const int THICKNESS = 5; // grosor real del borde
-
-    int boxX = 4 + slotIndex * 28 - PADDING;
-    int boxY = 4 - PADDING;
-    int boxSize = 24 + PADDING * 2;
-
-    u16 white = RGB15(24, 24, 24) | BIT(15);
-
-    for (int t = 0; t < THICKNESS; t++) {
-        int x1 = boxX - t;
-        int y1 = boxY - t;
-        int size = boxSize + t * 2;
-
-        for (int x = 0; x < size; x++) {
-            fb[y1 * 256 + (x1 + x)] = white;
-            fb[(y1 + size - 1) * 256 + (x1 + x)] = white;
-        }
-        for (int y = 0; y < size; y++) {
-            fb[(y1 + y) * 256 + x1] = white;
-            fb[(y1 + y) * 256 + (x1 + size - 1)] = white;
-        }
-    }
-}
+// 1.1.1: the Beta selection box (SlotSelector.h) around the selected slot's 24 x 24 icon
+static void drawSelectionBox(int slotIndex) { SlotSelector::draw(s_fb, 4 + slotIndex * 28, 4); }
 
 // Fuente numérica propia, 4x6 píxeles por dígito (bits: 1=encendido)
 static const unsigned char digitFont[10][6] = {
@@ -219,6 +193,7 @@ static void restoreSlotArea(u16* fb, int i) {
     }
 }
 
+static int s_retryWait = 0;
 static void fullRedraw(const Inventory& inventory, int selectedSlot) {
     u16* bb = GameplayHotbar::compose();   // clean background in RAM (nothing visible changes yet)
 
@@ -242,7 +217,8 @@ static void fullRedraw(const Inventory& inventory, int selectedSlot) {
 
     GameplayHotbar::present();   // the whole screen at once, right after a vblank
     s_bg3cnt = REG_BG3CNT_SUB;
-    s_valid = true;
+    s_valid = GameplayHotbar::lastLoadOk();
+    s_retryWait = s_valid ? 0 : 30;   // 1.1: the background could not be read (no memory): drawn again in about half a second
 }
 
 void HotbarIcons::invalidate() { s_valid = false; }
@@ -259,6 +235,7 @@ void HotbarIcons::render(const Inventory& inventory, int selectedSlot, bool anim
     if (s_suppressed) return;
     u16* fb = GameplayHotbar::getBgId() >= 0 ? (u16*)bgGetGfxPtr(GameplayHotbar::getBgId()) : nullptr;
     if (!fb || !hotbarStillShown(fb)) {
+        if (s_retryWait > 0 && fb && GameplayHotbar::getBgId() >= 0 && (REG_DISPCNT_SUB & 0x1F00) == DISPLAY_BG3_ACTIVE) { --s_retryWait; return; }
         PROFSTEP("hotbar redraw");
         fullRedraw(inventory, selectedSlot);
         return;

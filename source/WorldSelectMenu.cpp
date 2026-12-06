@@ -45,9 +45,9 @@ enum { BTN_PLAY, BTN_RENAME, BTN_DELETE, BTN_CREATE, BTN_CANCEL };
 Button s_buttons[5] = {
     {BTN_PLAY,   2,          H - 52, 124, 20, "Play Selected World", false, 0},
     {BTN_RENAME, 2,          H - 28, 59,  20, "Rename",              false, 0},
-    {BTN_DELETE, 67,         H - 28, 59,  20, "Delete",              false, 0},
-    {BTN_CREATE, W / 2 + 4,  H - 52, 124, 20, "Create New World",    true,  0},
-    {BTN_CANCEL, W / 2 + 4,  H - 28, 124, 20, "Cancel",              true,  0},
+    {BTN_DELETE, 68,         H - 28, 59,  20, "Delete",              false, 0},   // 1.1.1: 1 px right (centred under Play)
+    {BTN_CREATE, W / 2 + 2,  H - 52, 124, 20, "Create New World",    true,  0},   // 1.1.1: 2 px left (both columns centred)
+    {BTN_CANCEL, W / 2 + 2,  H - 28, 124, 20, "Cancel",              true,  0},
 };
 Screen s_screen = {s_buttons, 5, -1, BG_DIRT, nullptr, true};
 

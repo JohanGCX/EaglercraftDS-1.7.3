@@ -23,9 +23,9 @@ enum {
     // Game Settings
     G_SEEDMODE, G_SEED, G_CLOCK, G_MAP, G_MINIMAP,
     // Debug Options
-    D_CHEST, D_SPIKES, D_INFO, D_KEYS, D_MOBS, D_TERRAIN, D_FPS60, D_CREATIVE,
-    // Controls
-    C_MODE, C_RESET, C_ACTION,   // C_ACTION + Controls::Action
+    D_CHEST, D_SPIKES, D_INFO, D_KEYS, D_MOBS, D_TERRAIN, D_FPS60, D_CREATIVE, D_KEEPINV,
+    // Controls (C_MCPE before C_ACTION: every id from C_ACTION on is a key binding)
+    C_MCPE, C_MODE, C_RESET, C_ACTION,   // C_ACTION + Controls::Action
     ID_COUNT = C_ACTION + Controls::COUNT
 };
 
@@ -115,6 +115,8 @@ void refreshButton(Button& b, char* t) {
         case D_TERRAIN: snprintf(t, n, "Old Terrain: %s", onOff(o.oldTerrainGenerator)); break;
         case D_FPS60: snprintf(t, n, "60 FPS: %s", onOff(o.fps60)); break;
         case D_CREATIVE: snprintf(t, n, "Pseudo-Creative: %s", onOff(o.pseudoCreative)); break;
+        case D_KEEPINV: snprintf(t, n, "Keep Inventory: %s", onOff(o.keepInventory)); break;
+        case C_MCPE: snprintf(t, n, "%s", onOff(mode == 0 && o.mcpeTouch)); b.enabled = mode == 0; break;   // xyba: always off
         case C_MODE: snprintf(t, n, "Mode: %s", mode == 1 ? "XYBA" : "Normal"); break;
         case C_RESET: snprintf(t, n, "Reset Profile"); break;
         default: {   // GuiControls: the key, between "> <" while it waits for the new one
@@ -148,6 +150,7 @@ const char* hintFor(int id) {
         case D_TERRAIN: return "ON: NEW worlds use the old\nterrain (plateaus). Saved worlds\nkeep their own.";
         case D_FPS60: return "3D drawn every frame when there\nis time (DSi). Chunks generate\nslower. Replaces Frame Rate.";
         case D_CREATIVE: return "Fly (double jump), no damage,\nnothing is used up, breaking\nwithout drops, throw deletes.";
+        case D_KEEPINV: return "On death nothing is dropped:\nyou respawn with the same\ninventory and armor.";
         case C_MODE: return "Normal: touch camera.\nXYBA: camera on the buttons.";
         default: return "";
     }
@@ -174,6 +177,7 @@ void redraw() {
         for (int i = 0; i < s_screen.count; i++) {
             const Button& b = s_btn[i];
             if (b.id >= C_ACTION) drawString(fb, actionLabel(b.id - C_ACTION), b.x + b.w + 4, b.y + (b.h - 8) / 2, 0xFFFFFF);
+            else if (b.id == C_MCPE) drawString(fb, "MCPE Touch", b.x + b.w + 4, b.y + (b.h - 8) / 2, b.enabled ? 0xFFFFFF : 0xA0A0A0);
         }
     }
     if (s_view != VIEW_OPTIONS && s_hint >= 0) {
@@ -214,11 +218,12 @@ void build(View v) {
     } else if (v == VIEW_DEBUG) {
         // 1.1: no "Debug Keys" any more: day / night, rain and damage are buttons of the in-game debug menu
         addGrid(D_CHEST, 0, 24); addGrid(D_SPIKES, 1, 24); addGrid(D_INFO, 2, 24); addGrid(D_MOBS, 3, 24);
-        addGrid(D_TERRAIN, 4, 24); addGrid(D_FPS60, 5, 24); addGrid(D_CREATIVE, 6, 24);
+        addGrid(D_TERRAIN, 4, 24); addGrid(D_FPS60, 5, 24); addGrid(D_CREATIVE, 6, 24); addGrid(D_KEEPINV, 7, 24);
     } else {   // GuiControls: two columns of a 70-wide key button with the action's name after it; here 44 wide and 16 high, 18 apart
         add(C_MODE, W / 2 - 126, 16, 124, 18);
         add(C_RESET, W / 2 + 2, 16, 124, 18);
         for (int a = 0; a < Controls::COUNT; a++) add(C_ACTION + a, W / 2 - 126 + (a % 2) * 128, 38 + 18 * (a >> 1), 44, 16);
+        add(C_MCPE, W / 2 + 2, 38 + 18 * (Controls::COUNT >> 1), 44, 16);   // 1.1.1: the free place under Look Up
     }
     addDone();
     if (s_view == VIEW_CONTROLS) s_btn[s_screen.count - 1].y = H - 24;
@@ -289,6 +294,8 @@ void change(int id, int dir, bool wrap) {
         case D_TERRAIN: o.oldTerrainGenerator = !o.oldTerrainGenerator; break;
         case D_FPS60: o.fps60 = !o.fps60; break;
         case D_CREATIVE: o.pseudoCreative = !o.pseudoCreative; break;
+        case D_KEEPINV: o.keepInventory = !o.keepInventory; break;
+        case C_MCPE: if (o.controlMode != 1) o.mcpeTouch = !o.mcpeTouch; break;
         case C_MODE: o.controlMode = o.controlMode == 1 ? 0 : 1; break;   // the active profile (and how the touch screen behaves)
         default:
             if (id >= C_ACTION) {   // L / R cycle the action's key without waiting for one

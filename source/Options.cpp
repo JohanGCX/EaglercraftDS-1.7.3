@@ -42,9 +42,11 @@ void Options::load() {
     s_data.minimap = true;
     s_data.noDamage = false;
     s_data.fpsCoords = false;
+    s_data.keepInventory = false;
+    s_data.mcpeTouch = false;
     FILE* f = fopen(OPTIONS_PATH, "rb");
     if (!f) return;
-    unsigned char buf[39];
+    unsigned char buf[41];
     size_t n = fread(buf, 1, sizeof(buf), f);
     if (n >= 5 && memcmp(buf, "MCO1", 4) == 0) {
         s_data.debugLargeChest = (buf[4] & 1) != 0;
@@ -81,6 +83,8 @@ void Options::load() {
         if (n >= 37) s_data.minimap = (buf[36] != 0);                // 1.1, appended
         if (n >= 38) s_data.noDamage = (buf[37] != 0);               // 1.1, appended
         if (n >= 39) s_data.fpsCoords = (buf[38] != 0);              // 1.1, appended
+        if (n >= 40) s_data.keepInventory = (buf[39] != 0);          // 1.1.1, appended
+        if (n >= 41) s_data.mcpeTouch = (buf[40] != 0);              // 1.1.1, appended
         if (n >= 31) s_data.guiScale = (buf[30] <= 3) ? buf[30] : 1;   // 1.1, appended (0 = 9 px, 1 = 18 px default, 2 = 12 px, 3 = 15 px)
         if (n >= 30) s_data.lookSensitivity = (buf[29] >= 1 && buf[29] <= 20) ? buf[29] : 10;   // 1.1, appended: older files keep 100 %
     }
@@ -90,13 +94,14 @@ void Options::load() {
 bool Options::save() {
     FILE* f = fopen(OPTIONS_PATH, "wb");
     if (!f) return false;
-    unsigned char buf[39] = { 'M', 'C', 'O', '1', (unsigned char)(s_data.debugLargeChest ? 1 : 0), s_data.chunkMode,
+    unsigned char buf[41] = { 'M', 'C', 'O', '1', (unsigned char)(s_data.debugLargeChest ? 1 : 0), s_data.chunkMode,
                               s_data.seedMode, (unsigned char)(s_data.customSeedSet ? 1 : 0),
                               (unsigned char)(s_data.customSeed & 0xFF), (unsigned char)((s_data.customSeed >> 8) & 0xFF),
                               (unsigned char)((s_data.customSeed >> 16) & 0xFF), (unsigned char)((s_data.customSeed >> 24) & 0xFF),
                               s_data.controlMode, (unsigned char)(s_data.autoJump ? 1 : 0), (unsigned char)(s_data.clockCompassInvUpdate ? 1 : 0), (unsigned char)(s_data.particles ? 1 : 0), (unsigned char)(s_data.sound ? 1 : 0), (unsigned char)(s_data.inventoryMap ? 0 : 1), (unsigned char)(s_data.debugScreenOptions ? 1 : 0), s_data.difficulty, s_data.renderQuality, (unsigned char)(s_data.spikeLog ? 1 : 0), (unsigned char)(s_data.debugCoordsOnly ? 1 : 0), (unsigned char)(s_data.oldMobSpawnLimit ? 1 : 0), (unsigned char)(s_data.oldTerrainGenerator ? 1 : 0), (unsigned char)(s_data.music ? 1 : 0), 0, s_data.musicVolume, s_data.musicWait, s_data.lookSensitivity, s_data.guiScale, (unsigned char)(s_data.frameRate30 ? 1 : 0), (unsigned char)(s_data.fog ? 1 : 0), s_data.lodWalls, (unsigned char)(s_data.fps60 ? 1 : 0),
                               (unsigned char)(s_data.pseudoCreative ? 1 : 0), (unsigned char)(s_data.minimap ? 1 : 0),
-                              (unsigned char)(s_data.noDamage ? 1 : 0), (unsigned char)(s_data.fpsCoords ? 1 : 0) };
+                              (unsigned char)(s_data.noDamage ? 1 : 0), (unsigned char)(s_data.fpsCoords ? 1 : 0),
+                              (unsigned char)(s_data.keepInventory ? 1 : 0), (unsigned char)(s_data.mcpeTouch ? 1 : 0) };
     const bool ok = fwrite(buf, 1, sizeof(buf), f) == sizeof(buf);
     fclose(f);
     return ok;

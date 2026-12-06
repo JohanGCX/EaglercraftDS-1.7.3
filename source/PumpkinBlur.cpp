@@ -79,7 +79,9 @@ bool PumpkinBlur::draw() {
     if (!s_tex) return false;
     // Identity matrices: the vertices are already in clip space. The quad covers the screen at depth -0.97: in front of the hand (squashed to
     // -1..-0.75, HandAnimations) and behind the HUD and the crosshair (HealthHud::pushOverlayProjection, about -0.98 and -0.99), as the
-    // original draws it under the rest of the GUI. It does not write depth; GL_TRANS_MANUALSORT keeps it after the world's translucent polygons.
+    // original draws it under the rest of the GUI. 1.1.1: main.cpp sends it before the world (so the GPU never drops it); bit 11 makes its
+    // translucent pixels write depth, so the world's translucent polygons (water, clouds, particles), sent after it and farther away, do
+    // not cover it. Its clear pixels (alpha 0) are not drawn at all, so the eye holes show everything.
     glMatrixMode(GL_PROJECTION);
     glPushMatrix();
     glLoadIdentity();
@@ -87,7 +89,7 @@ bool PumpkinBlur::draw() {
     glPushMatrix();
     glLoadIdentity();
 
-    glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(50));   // no fog
+    glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(50) | (1 << 11));   // no fog; bit 11: translucent pixels set the depth
     glBindTexture(0, s_tex);
     glColor3b(255, 255, 255);
     const int t = inttot16(s_size);

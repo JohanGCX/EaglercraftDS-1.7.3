@@ -8,7 +8,7 @@
 namespace {
     using namespace BetaGui;
 
-    enum { B_RAIN, B_TIME, B_NODAMAGE, B_CREATIVE, B_INFO, B_CONSOLE, B_FPS60, B_DONE, B_COUNT };
+    enum { B_RAIN, B_TIME, B_NODAMAGE, B_CREATIVE, B_INFO, B_CONSOLE, B_FPS60, B_KEEPINV, B_DONE, B_COUNT };
     char s_lbl[B_COUNT][32];
     Button s_btn[B_COUNT] = {
         {B_RAIN,     W / 2 - 126, 32,     124, 20, s_lbl[B_RAIN], true, 0},
@@ -18,6 +18,7 @@ namespace {
         {B_INFO,     W / 2 - 126, 80,     124, 20, s_lbl[B_INFO], true, 0},
         {B_CONSOLE,  W / 2 + 2,   80,     124, 20, s_lbl[B_CONSOLE], true, 0},
         {B_FPS60,    W / 2 - 126, 104,    124, 20, s_lbl[B_FPS60], true, 0},
+        {B_KEEPINV,  W / 2 + 2,   104,    124, 20, s_lbl[B_KEEPINV], true, 0},
         {B_DONE,     W / 2 - 100, H - 28, 200, 20, s_lbl[B_DONE], true, 0},
     };
     Screen s_screen = {s_btn, B_COUNT, -1, BG_DIRT, nullptr, true};
@@ -37,6 +38,7 @@ namespace {
         snprintf(s_lbl[B_INFO], 32, "FPS & Coords: %s", onOff(o.fpsCoords));
         snprintf(s_lbl[B_CONSOLE], 32, "Show Console");
         snprintf(s_lbl[B_FPS60], 32, "60 FPS: %s", onOff(o.fps60));   // the experimental 60 FPS of Debug Options
+        snprintf(s_lbl[B_KEEPINV], 32, "Keep Inventory: %s", onOff(o.keepInventory));   // 1.1.1, the same option as Debug Options
         snprintf(s_lbl[B_DONE], 32, "Done");
         u16* fb = ScreenImage::backBuffer();
         fillBackground(fb, BG_DIRT);
@@ -63,6 +65,7 @@ DebugMenu::Action DebugMenu::update(u32 keysDown, const State& st) {
         case B_CREATIVE: o.pseudoCreative = !o.pseudoCreative; Options::save(); break;
         case B_INFO: o.fpsCoords = !o.fpsCoords; Options::save(); break;
         case B_FPS60: o.fps60 = !o.fps60; Options::save(); break;
+        case B_KEEPINV: o.keepInventory = !o.keepInventory; Options::save(); break;
         case B_CONSOLE: return SHOW_CONSOLE;
         case B_DONE: return CLOSE;
         default: break;

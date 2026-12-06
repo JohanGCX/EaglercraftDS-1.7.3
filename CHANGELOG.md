@@ -2,6 +2,31 @@
 
 All notable changes to *Minecraft: Nintendo DS Edition* (Eaglercraft Beta 1.7.3 — Nintendo DS Port).
 
+## 1.1.1
+
+### Added
+- **MCPE Touch** (*Options → Controls*, the free place under *Look Up*): the touch zone works as in Minecraft Pocket Edition. Dragging turns
+  the camera, holding still for 0.4 s starts breaking the block in the crosshair, and a quick tap places or uses the held item (or hits the
+  mob in the crosshair). Ported from Pocket Edition 0.6.1 (`UnifiedTurnBuild`). Normal control mode only; in XYBA it is always off.
+- **Keep Inventory** (*Debug Options* and the in-game debug menu): on death nothing is dropped, and you respawn with the same inventory and armor.
+
+### Changed
+- The on-screen keyboard (world name, rename, seed, signs) is now a Beta-style screen: the Beta font and buttons, the text box at the top
+  updating as you type, and a Space bar. It works with the touch screen or with the D-pad and A, like every menu; START accepts, B cancels
+  and Y deletes the last character.
+- World selection screen: the Delete, Create New World and Cancel buttons are centred.
+- The selected slot in the hotbar, the inventory (the slot in hand) and the crafting list is marked with the Beta's selection box (from
+  `gui.png`) instead of a flat grey square.
+
+### Fixed
+- The XYBA look buttons turned slower at low frame rates (their smooth start and their speed depended on the frame rate, and the look
+  sensitivity barely helped). They now turn at the same speed at 20, 30 and 60 FPS.
+- The pumpkin blur flickered when the terrain filled the GPU's polygon memory: it is now sent before the world, like the hand and the HUD.
+- Coal ore drops one coal, as in the Beta (it dropped 1-3, a leftover from testing).
+- The top of the block under a cactus (usually sand) was not drawn, so the gap around the narrower cactus showed through it.
+- With little free RAM (dsi mode with everything at max) a 2D screen could come out black except for its icons (crafting, then the
+  hotbar after closing it): its image is now read into a buffer that always exists instead of a new block of memory.
+
 ## 1.1
 
 ### Highlights

@@ -4,6 +4,7 @@
 #include "Chunk.h"
 #include "WorldConfig.h"
 #include <math.h>
+#include <nds.h>
 
 Player::Player() {
     x = 0.0f;
@@ -488,30 +489,40 @@ void Player::handleTouch(bool touching, int touchX, int touchY) {
 }
 
 void Player::handleButtonLook(bool lookLeft, bool lookRight, bool lookUp, bool lookDown) {
-    const float MAX_SPEED_DEG = 3.0f; // velocidad máxima, grados por frame
-    const float ACCEL = 0.15f;        // qué tan rápido acelera hasta la velocidad máxima
+    const float MAX_SPEED_DEG = 3.0f; // velocidad máxima, grados por cuadro de 60 Hz
+    const float ACCEL = 0.15f;        // qué tan rápido acelera hasta la velocidad máxima (por cuadro de 60 Hz)
     const float DECEL = 0.5f;         // qué tan rápido frena al soltar (más rápido que acelerar)
+
+    // 1.1.1: measured in real time. This runs once per main-loop iteration, and with slow frames there are fewer iterations per
+    // second (at 20 fps, a third), so the smooth start and the turn speed used to depend on the frame rate. dt is the time since
+    // the last call in 60 Hz frames (1 = the old behaviour at 60 iterations a second); capped so a pause or a menu does not jump.
+    static u32 s_lastTicks = 0;
+    const u32 nowTicks = cpuGetTiming();
+    float dt = s_lastTicks ? (float)(nowTicks - s_lastTicks) * (1.0f / 558567.0f) : 1.0f;   // bus timer: 33514 ticks per ms, 558567 per 1/60 s
+    s_lastTicks = nowTicks;
+    if (dt > 6.0f) dt = 1.0f;          // a menu, the pause or a loading screen in between: start again as a normal frame
+    if (dt < 0.0f) dt = 0.0f;
 
     bool horizontalHeld = lookLeft || lookRight;
     bool verticalHeld = lookUp || lookDown;
 
     if (horizontalHeld) {
-        buttonLookSpeedH += ACCEL;
+        buttonLookSpeedH += ACCEL * dt;
         if (buttonLookSpeedH > MAX_SPEED_DEG) buttonLookSpeedH = MAX_SPEED_DEG;
     } else {
-        buttonLookSpeedH -= DECEL;
+        buttonLookSpeedH -= DECEL * dt;
         if (buttonLookSpeedH < 0.0f) buttonLookSpeedH = 0.0f;
     }
 
     if (verticalHeld) {
-        buttonLookSpeedV += ACCEL;
+        buttonLookSpeedV += ACCEL * dt;
         if (buttonLookSpeedV > MAX_SPEED_DEG) buttonLookSpeedV = MAX_SPEED_DEG;
     } else {
-        buttonLookSpeedV -= DECEL;
+        buttonLookSpeedV -= DECEL * dt;
         if (buttonLookSpeedV < 0.0f) buttonLookSpeedV = 0.0f;
     }
 
-    const float sens = (float)Options::get().lookSensitivity * 0.1f;   // 1.1: the same look sensitivity as the touch zone (100 % = 1.0.2)
+    const float sens = (float)Options::get().lookSensitivity * 0.1f * dt;   // 1.1: the same look sensitivity as the touch zone (100 % = 1.0.2)
     if (lookLeft)  yaw += buttonLookSpeedH * sens;
     if (lookRight) yaw -= buttonLookSpeedH * sens;
     if (lookUp)    pitch += buttonLookSpeedV * sens;

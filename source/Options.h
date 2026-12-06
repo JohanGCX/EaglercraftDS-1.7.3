@@ -37,6 +37,9 @@ namespace Options {
                                    // terrain at all, full chunks only; intelligent: LOD tops without walls). Byte 33
         bool frameRate30;          // 1.1: 3D drawn at 30 fps (every 2 vblanks) instead of 20 (every 3); the logic stays at 20 Hz. options.dat byte 31, default on
         bool music;                // musica de fondo (Music.cpp, /mcdsefiles/music/*.mus): on / off. Al final de la struct: el inicializador de Options.cpp es posicional
+        bool keepInventory;        // 1.1.1: debug option / debug menu "Keep Inventory": on death nothing is dropped and the inventory stays. Byte 39, default off
+        bool mcpeTouch;            // 1.1.1: Controls "Touch: MCPE": the touch zone works as in Pocket Edition (drag looks, hold breaks, tap places).
+                                   // Normal mode only (xyba always behaves as off). Byte 40, default off
     };
 
     Data& get();

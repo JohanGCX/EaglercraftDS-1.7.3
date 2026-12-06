@@ -1,50 +1,69 @@
 #include "TextKeyboard.h"
 #include "TopScreenMenu.h"
+#include "BetaGui.h"
+#include "ScreenImage.h"
 #include "Sound.h"
 #include <nds.h>
 #include <stdio.h>
 #include <string.h>
 
+// 1.1.1: the keyboard is a Beta GUI screen (BetaGui: the dirt background, the Beta buttons and font) instead of text on the console.
+// The title at the top (GuiCreateWorld's grey label: "World Name", "Sign - line 1 of 4"...), the text in a GuiTextField-style box that
+// changes as you type, then the keys as buttons. Touch a key, or move with the D-pad and press A (like every menu). START = OK,
+// B = Cancel, Y = delete the last character. Every character of the keyboard is a glyph of the Beta font (default.png, ASCII 32..126).
 namespace {
+    using namespace BetaGui;
+
     enum Kind { K_CHAR = 0, K_SHIFT, K_BACK, K_SPACE, K_OK, K_CANCEL, K_CLEAR };
-    struct Key { u8 col, row, w; char ch; u8 kind; };   // posicion en celdas de la consola (8 x 8 pixeles)
+    struct Key { char ch; u8 kind; };
 
-    Key s_keys[48];
-    int s_keyCount = 0;
+    const int MAX_KEYS = 48;
+    Key s_keys[MAX_KEYS];
+    Button s_btn[MAX_KEYS];
+    char s_lbl[MAX_KEYS][8];
+    Screen s_screen = {s_btn, 0, -1, BG_DIRT, nullptr, false};
     bool s_shift = false;
+    const char* s_title = "";
+    char s_text[32];
+    Button s_field = {-1, 8, 18, 240, 20, s_text, true, 1, 0, 0};   // GuiTextField: the text being typed
 
-    void addKey(int col, int row, int w, char ch, int kind) {
-        Key k; k.col = (u8)col; k.row = (u8)row; k.w = (u8)w; k.ch = ch; k.kind = (u8)kind;
-        s_keys[s_keyCount++] = k;
+    void addKey(int x, int y, int w, char ch, int kind) {
+        const int i = s_screen.count++;
+        s_keys[i].ch = ch; s_keys[i].kind = (u8)kind;
+        Button& b = s_btn[i];
+        b.id = i; b.x = (short)x; b.y = (short)y; b.w = (short)w; b.h = 20;
+        b.label = s_lbl[i]; b.enabled = true; b.kind = 0; b.value = 0; b.steps = 0;
     }
 
+    // Rows of 20-pixel Beta buttons, 22 apart; OK and Cancel at the bottom as in GuiCreateWorld / GuiRenameWorld
     void build(bool numeric) {
-        s_keyCount = 0;
-        if (numeric) {
+        s_screen.count = 0;
+        const int Y0 = 44, DY = 22;
+        if (numeric) {   // a keypad in the middle (the seed)
             const char* d = "123456789";
             for (int r = 0; r < 3; r++)
-                for (int c = 0; c < 3; c++) addKey(7 + 6 * c, 6 + 3 * r, 5, d[r * 3 + c], K_CHAR);
-            addKey(7, 15, 5, 0, K_BACK);
-            addKey(13, 15, 5, '0', K_CHAR);
-            addKey(19, 15, 5, 0, K_CLEAR);
+                for (int c = 0; c < 3; c++) addKey(W / 2 - 64 + 44 * c, Y0 + DY * r, 40, d[r * 3 + c], K_CHAR);
+            addKey(W / 2 - 64, Y0 + DY * 3, 40, 0, K_BACK);
+            addKey(W / 2 - 20, Y0 + DY * 3, 40, '0', K_CHAR);
+            addKey(W / 2 + 24, Y0 + DY * 3, 40, 0, K_CLEAR);
         } else {
             const char* r0 = "1234567890";
             const char* r1 = "qwertyuiop";
             const char* r2 = "asdfghjkl";
             const char* r3 = "zxcvbnm";
-            for (int i = 0; i < 10; i++) addKey(1 + 3 * i, 6, 3, r0[i], K_CHAR);
-            for (int i = 0; i < 10; i++) addKey(1 + 3 * i, 9, 3, r1[i], K_CHAR);
-            for (int i = 0; i < 9; i++)  addKey(2 + 3 * i, 12, 3, r2[i], K_CHAR);
-            addKey(1, 15, 3, 0, K_SHIFT);
-            for (int i = 0; i < 7; i++)  addKey(4 + 3 * i, 15, 3, r3[i], K_CHAR);
-            addKey(25, 15, 3, 0, K_BACK);
-            addKey(1, 18, 3, '-', K_CHAR);
-            addKey(4, 18, 3, '_', K_CHAR);
-            addKey(7, 18, 3, '.', K_CHAR);
-            addKey(10, 18, 12, ' ', K_SPACE);
+            for (int i = 0; i < 10; i++) addKey(8 + 24 * i, Y0, 22, r0[i], K_CHAR);
+            for (int i = 0; i < 10; i++) addKey(8 + 24 * i, Y0 + DY, 22, r1[i], K_CHAR);
+            for (int i = 0; i < 9; i++)  addKey(20 + 24 * i, Y0 + DY * 2, 22, r2[i], K_CHAR);
+            addKey(8, Y0 + DY * 3, 34, 0, K_SHIFT);
+            for (int i = 0; i < 7; i++)  addKey(44 + 24 * i, Y0 + DY * 3, 22, r3[i], K_CHAR);
+            addKey(214, Y0 + DY * 3, 34, 0, K_BACK);
+            addKey(8, Y0 + DY * 4, 22, '-', K_CHAR);
+            addKey(32, Y0 + DY * 4, 22, '_', K_CHAR);
+            addKey(56, Y0 + DY * 4, 22, '.', K_CHAR);
+            addKey(80, Y0 + DY * 4, 168, ' ', K_SPACE);
         }
-        addKey(1, 21, 14, 0, K_OK);
-        addKey(17, 21, 14, 0, K_CANCEL);
+        addKey(8, H - 30, 118, 0, K_OK);
+        addKey(W / 2 + 2, H - 30, 118, 0, K_CANCEL);
     }
 
     char keyChar(const Key& k) {
@@ -52,39 +71,30 @@ namespace {
         return k.ch;
     }
 
-    void drawKey(const Key& k) {
-        char label[16];
-        switch (k.kind) {
-            case K_SHIFT:  strcpy(label, "^"); break;
-            case K_BACK:   strcpy(label, "<"); break;
-            case K_SPACE:  strcpy(label, "space"); break;
-            case K_OK:     strcpy(label, "OK"); break;
-            case K_CANCEL: strcpy(label, "Cancel"); break;
-            case K_CLEAR:  strcpy(label, "C"); break;
-            default:       label[0] = keyChar(k); label[1] = 0; break;
+    void labels() {
+        for (int i = 0; i < s_screen.count; i++) {
+            const Key& k = s_keys[i];
+            char* t = s_lbl[i];
+            switch (k.kind) {
+                case K_SHIFT:  strcpy(t, s_shift ? "SHIFT" : "Shift"); break;
+                case K_BACK:   strcpy(t, "Del"); break;
+                case K_SPACE:  strcpy(t, "Space"); break;
+                case K_OK:     strcpy(t, "OK"); break;
+                case K_CANCEL: strcpy(t, "Cancel"); break;
+                case K_CLEAR:  strcpy(t, "Clear"); break;
+                default:       t[0] = keyChar(k); t[1] = 0; break;
+            }
         }
-        char line[40];
-        const int inner = k.w - 2, len = (int)strlen(label);
-        const int pad = (inner - len) / 2;
-        line[0] = '[';
-        for (int i = 0; i < inner; i++) line[1 + i] = ' ';
-        memcpy(line + 1 + pad, label, len);
-        line[1 + inner] = ']';
-        line[2 + inner] = 0;
-        iprintf("\x1b[%d;%dH%s", k.row + 1, k.col + 1, line);
     }
 
-    void drawText(const char* text) {
-        char line[48];
-        snprintf(line, sizeof(line), "> %s_", text);
-        iprintf("\x1b[3;1H%-31s", line);
-    }
-
-    void drawAll(const char* title, const char* text) {
-        consoleClear();
-        iprintf("\x1b[1;1H%s", title);
-        drawText(text);
-        for (int i = 0; i < s_keyCount; i++) drawKey(s_keys[i]);
+    void redraw() {
+        labels();
+        u16* fb = ScreenImage::backBuffer();
+        fillBackground(fb, BG_DIRT);
+        drawString(fb, s_title, 8, 6, 0xA0A0A0);   // GuiCreateWorld: drawString(..., 0xa0a0a0) over the box
+        drawTextField(fb, s_field, true);           // focused: the "_" cursor after the text
+        drawButtons(fb, s_screen);
+        present();
     }
 
     void finish(char* buf, const char* text, bool numeric) {
@@ -98,42 +108,39 @@ namespace {
 
 bool TextKeyboard::edit(const char* title, char* buf, int maxLen, bool numeric, bool menuTick) {
     if (maxLen > 30) maxLen = 30;
-    consoleDemoInit();
-    char text[32];
-    strncpy(text, buf, maxLen);
-    text[maxLen] = 0;
+    s_title = title ? title : "";
+    strncpy(s_text, buf, maxLen);
+    s_text[maxLen] = 0;
     s_shift = false;
     build(numeric);
-    drawAll(title, text);
+    s_screen.sel = -1;
+    if (padMode()) s_screen.sel = 0;   // opened with A: the first key is selected, as every menu
+    redraw();
     swiWaitForVBlank();
 
     while (pmMainLoop()) {
         if (menuTick) TopScreenMenu::tick();   // el panorama de arriba sigue girando
         scanKeys();
         const u32 down = keysDown();
-        if (down & KEY_B) return false;
-        if (down & KEY_START) { finish(buf, text, numeric); return true; }
+        if (down & KEY_B) { Sound::uiClick(); return false; }
+        if (down & KEY_START) { Sound::uiClick(); finish(buf, s_text, numeric); return true; }
+        int len = (int)strlen(s_text);
+        if ((down & KEY_Y) && len > 0) { Sound::uiClick(); s_text[len - 1] = 0; redraw(); }
 
-        if (down & KEY_TOUCH) {
-            touchPosition t;
-            touchRead(&t);
-            for (int i = 0; i < s_keyCount; i++) {
-                const Key& k = s_keys[i];
-                if (t.px < k.col * 8 || t.px >= (k.col + k.w) * 8 || t.py < (k.row - 1) * 8 || t.py >= (k.row + 2) * 8) continue;
-
-                Sound::uiClick();
-                const int len = (int)strlen(text);
-                switch (k.kind) {
-                    case K_OK:     finish(buf, text, numeric); return true;
-                    case K_CANCEL: return false;
-                    case K_SHIFT:  s_shift = !s_shift; for (int j = 0; j < s_keyCount; j++) drawKey(s_keys[j]); break;
-                    case K_BACK:   if (len > 0) { text[len - 1] = 0; drawText(text); } break;
-                    case K_CLEAR:  text[0] = 0; drawText(text); break;
-                    case K_SPACE:  if (len > 0 && len < maxLen) { text[len] = ' '; text[len + 1] = 0; drawText(text); } break;
-                    default:       if (len < maxLen) { text[len] = keyChar(k); text[len + 1] = 0; drawText(text); } break;
-                }
-                break;
+        const int id = BetaGui::update(s_screen, down, redraw);   // the touch and the D-pad + A, with the click sound
+        if (id >= 0 && id < s_screen.count) {
+            const Key& k = s_keys[id];
+            len = (int)strlen(s_text);
+            switch (k.kind) {
+                case K_OK:     finish(buf, s_text, numeric); return true;
+                case K_CANCEL: return false;
+                case K_SHIFT:  s_shift = !s_shift; break;
+                case K_BACK:   if (len > 0) s_text[len - 1] = 0; break;
+                case K_CLEAR:  s_text[0] = 0; break;
+                case K_SPACE:  if (len > 0 && len < maxLen) { s_text[len] = ' '; s_text[len + 1] = 0; } break;
+                default:       if (len < maxLen) { s_text[len] = keyChar(k); s_text[len + 1] = 0; } break;
             }
+            redraw();
         }
         swiWaitForVBlank();
     }

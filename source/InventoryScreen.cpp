@@ -1,3 +1,4 @@
+#include "SlotSelector.h"
 #include "InventoryScreen.h"
 #include "Profiler.h"
 #include "GameplayHotbar.h"
@@ -188,7 +189,7 @@ static void drawInvSlot(const Inventory& inventory, int i) {
 static void drawInvBoxes(int heldSlot, int swapSelectedSlot) {
     int hx, hy;
     getSlotPosition(heldSlot, hx, hy);
-    drawSelectionBoxAt(hx, hy, RGB15(24, 24, 24) | BIT(15));   // gris: el slot de la mano
+    SlotSelector::draw(s_fb, hx, hy);   // 1.1.1: el slot de la mano, con el recuadro de la Beta (antes un cuadro gris)
     if (swapSelectedSlot != -1) {
         int sx, sy;
         getSlotPosition(swapSelectedSlot, sx, sy);

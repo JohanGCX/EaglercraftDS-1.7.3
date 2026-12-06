@@ -50,6 +50,7 @@ public:
     float takeFallDistance() { float f = pendingFall; pendingFall = 0.0f; return f; }
     float getTickMoveX() const { return currentTickX - prevTickX; }
     float getTickMoveZ() const { return currentTickZ - prevTickZ; }
+    float getTickMoveY() const { return currentTickY - prevTickY; }
     void getRenderPosition(float pt, float& rx, float& ry, float& rz) const {
         rx = prevTickX + (currentTickX - prevTickX) * pt;
         ry = prevTickY + (currentTickY - prevTickY) * pt;

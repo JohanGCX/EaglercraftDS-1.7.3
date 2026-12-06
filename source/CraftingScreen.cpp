@@ -1,3 +1,4 @@
+#include "SlotSelector.h"
 #include "CraftingScreen.h"
 #include "FurnaceAnimData.h"
 #include "Profiler.h"
@@ -178,7 +179,7 @@ static void drawRecipeBox(int visibleSlot) {
     if (visibleSlot < 0) return;
     int sx, sy;
     getRecipeSlotPosition(visibleSlot, sx, sy);
-    drawSelectionBoxAt(sx, sy, 24, RGB15(24, 24, 24) | BIT(15));
+    SlotSelector::draw(s_fb, sx, sy);   // 1.1.1: the Beta selection box (before a grey square)
 }
 
 void CraftingScreen::show(const Inventory& inventory, int selectedRecipe, bool usingTable) {

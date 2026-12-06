@@ -3987,6 +3987,8 @@ void Chunk::updateFaceCache(int xi, int yi, int zi, const ChunkManager* manager)
 
     faces.top    = !isSolidGrid(xi, yi + 1, zi);
     faces.bottom = !isSolidGrid(xi, yi - 1, zi);
+    // 1.1.1: BlockCactus is not an opaque cube and is 14/16 wide: the top of the block under it shows around its base
+    if (yi + 1 < SIZE_Y && blocks[xi][yi + 1][zi] == BlockType::CACTUS && blocks[xi][yi][zi] != BlockType::CACTUS) faces.top = true;
 
     float worldX = gridToWorldX(xi);
     float worldY = gridToWorldY(yi);
@@ -5613,7 +5615,7 @@ void Chunk::computeColumnFacesBitwise(int xi, int zi, const ChunkManager* manage
     // only the cells with a face bit set compute their index (lowest set bit, de Bruijn). Before: ~16000 instructions per column (a
     // function call and six bit-field writes per cell), now ~2000. The masks written are the same.
     static FaceMask s_faceLut[64];
-    static u8 s_kind[256];   // bit 0 torch / fire / portal, bit 1 water, bit 2 glass or ice
+    static u8 s_kind[256];   // bit 0 torch / fire / portal, bit 1 water, bit 2 glass or ice, bit 3 cactus
     static bool s_lutReady = false;
     if (!s_lutReady) {
         for (int i = 0; i < 64; i++) {
@@ -5625,7 +5627,7 @@ void Chunk::computeColumnFacesBitwise(int xi, int zi, const ChunkManager* manage
         for (int i = 0; i < 256; i++) {
             const BlockType t = (BlockType)i;
             s_kind[i] = (u8)(((isTorchBlock(t) || t == BlockType::FIRE || t == BlockType::PORTAL) ? 1 : 0) | (t == BlockType::WATER ? 2 : 0) |
-                             ((t == BlockType::GLASS || t == BlockType::ICE) ? 4 : 0));
+                             ((t == BlockType::GLASS || t == BlockType::ICE) ? 4 : 0) | (t == BlockType::CACTUS ? 8 : 0));
         }
         s_lutReady = true;
     }
@@ -5659,6 +5661,12 @@ void Chunk::computeColumnFacesBitwise(int xi, int zi, const ChunkManager* manage
     if (kinds & 1) {   // antorchas, fuego y portal: FaceMask tf = {} (el constructor pone las seis caras) y top = true
         for (int yi = minY; yi <= maxY; yi++)
             if (s_kind[(unsigned)blocks[xi][yi][zi]] & 1) faceCache[xi][yi][zi] = s_faceLut[63];
+    }
+    if (kinds & 8) {   // 1.1.1: BlockCactus is not an opaque cube (and is 14/16 wide): the top of the block under a cactus is drawn
+        for (int yi = minY; yi < maxY; yi++) {
+            if (blocks[xi][yi + 1][zi] != BlockType::CACTUS || blocks[xi][yi][zi] == BlockType::CACTUS) continue;
+            if ((occ[yi >> 5] >> (yi & 31)) & 1u) faceCache[xi][yi][zi].top = true;
+        }
     }
     if (!(kinds & 6)) return;   // ni agua ni vidrio / hielo: nada mas que calcular
 

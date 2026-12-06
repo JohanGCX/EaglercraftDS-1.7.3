@@ -111,6 +111,18 @@ namespace {
         return ok;
     }
 
+    // 1.1.1: the compressed file is read into the back buffer (~104 KB, static) instead of a malloc'ed block. With the heap nearly full
+    // (dsi mode, everything at max) the malloc of 10-40 KB could fail, and the screen came out black except for what is drawn on it
+    // (the crafting list, the hotbar after closing it). The back buffer is free while an image loads: it is composed after the load.
+    // Not when the destination is the back buffer itself (the panorama): then malloc as before.
+    u8* scratchFor(const u8* dst, long n) {
+        const u8* b0 = (const u8*)s_backStore;
+        const u8* b1 = b0 + sizeof(s_backStore);
+        if (dst + 1 > b0 && dst < b1) return nullptr;
+        if (n > (long)sizeof(s_backStore)) return nullptr;
+        return (u8*)s_backStore;
+    }
+
     // nitro:/gfx/<name>.img.bin: grit -gzl output (LZ77: 0x10 + 24-bit decompressed size, smaller than the image) or raw pixels
     // keep != null: the file bytes are handed back (malloc'ed) instead of freed, for the cache
     int readPixelsFile(const char* name, u8* dst, int dstBytes, u8** keep, long* keepBytes) {
@@ -118,13 +130,19 @@ namespace {
         snprintf(path, sizeof(path), "nitro:/gfx/%s.img.bin", name);
         FILE* f = fopen(path, "rb");
         if (!f) return 0;
+        setvbuf(f, nullptr, _IONBF, 0);   // 1.1.1: no stdio buffer (one less malloc; the reads go straight into our buffers)
         fseek(f, 0, SEEK_END);
         const long n = ftell(f);
         fseek(f, 0, SEEK_SET);
         int out = 0;
         if (n > 4) {
-            u8* buf = (u8*)malloc(n);
-            if (buf) {
+            if (u8* scratch = scratchFor(dst, n)) {
+                if (fread(scratch, 1, n, f) == (size_t)n) out = unpack(scratch, n, dst, dstBytes);
+                // the cache keeps a copy only while the heap has plenty to spare (cacheAdd checks it again with the copy made)
+                if (keep && out > 0 && freeHeap() > CACHE_MIN_FREE + (unsigned long)n) {
+                    if (u8* copy = (u8*)malloc(n)) { memcpy(copy, scratch, n); *keep = copy; *keepBytes = n; }
+                }
+            } else if (u8* buf = (u8*)malloc(n)) {
                 if (fread(buf, 1, n, f) == (size_t)n) out = unpack(buf, n, dst, dstBytes);
                 if (keep && out > 0) { *keep = buf; *keepBytes = n; }
                 else free(buf);
@@ -142,6 +160,7 @@ namespace {
         memset(pal256, 0, 512);
         FILE* f = fopen(path, "rb");
         if (!f) return false;
+        setvbuf(f, nullptr, _IONBF, 0);
         const size_t got = fread(pal256, 1, 512, f);
         fclose(f);
         return got > 0;
