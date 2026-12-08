@@ -2,6 +2,28 @@
 
 All notable changes to *Minecraft: Nintendo DS Edition* (Eaglercraft Beta 1.7.3 — Nintendo DS Port).
 
+## 1.1.2
+
+### Changed
+- **MCPE Touch now works in the XYBA control mode too.** With it on, the touch zone turns the camera, breaks and places (as in Normal mode)
+  instead of jumping; with it off it jumps as before. Turning it on in XYBA gives Jump the SELECT button if Jump had no button (it can be
+  changed in Controls).
+
+### Fixed
+- Some worlds never finished loading in the `dsi` chunk mode (the loading bar stopped). The chunks share one table to build lakes; the chunk
+  holding it could be left without a turn while the chunks that got the turns all waited for it. The holder now always goes first.
+- With Render on Max and little RAM (DS / DS Lite), a block placed or broken could stay invisible or stay drawn until switching to Smart:
+  the edited part of the chunk could not get memory for its new image. Now the chunks beyond the draw distance free their block images in
+  Max too (they are not drawn there), an edit that does not fit keeps the old image instead of a hole, and a shortage of RAM shrinks the
+  draw distance a little, as a full GPU already did.
+- With everything at max (dsi chunk mode, Max render, stretched LOD walls) the terrain could fill the GPU's polygon memory: broken lines
+  on screen, and dropped items, particles and other things drawn after the terrain vanished. The terrain now stops before the GPU's limit,
+  from the farthest chunks (inside the fog), and also shrinks the draw distance; dropped items are drawn before the terrain, like the mobs.
+- A burning player is put out by the rain, and a fire block no longer sets a player standing in the rain on fire again (`Entity.isWet`).
+  Zombies and skeletons no longer burn in daylight while it rains, as in the Beta.
+- Big oak trees (the round ones with branches) had their trunk one block above the top of their leaves. The trunk now stops at 61.8 % of the
+  tree's height, as in the Beta (`WorldGenBigTree`). Trees in chunks that are already saved keep their old trunk.
+
 ## 1.1.1
 
 ### Added

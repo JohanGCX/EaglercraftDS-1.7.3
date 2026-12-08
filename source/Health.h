@@ -90,6 +90,7 @@ namespace Health {
         bool burningBox = false;   // isBoundingBoxBurning: fuego o lava en la caja
         bool cactus = false;       // onEntityCollidedWithBlock de un cactus
         float fallLanded = 0.0f;   // distancia de caída que se aplica al tocar suelo en este tick (0 = no aterrizó)
+        bool wet = false;          // 1.1.2: Entity.isWet: inWater or World.canBlockBeRainedOn at the player's cell
     };
 
     // Un tick, en el orden del original: Entity.onEntityUpdate, EntityLiving.onEntityUpdate, Entity.moveEntity y EntityPlayer.onLivingUpdate
@@ -137,13 +138,14 @@ namespace Health {
         if (e.cactus) attack(s, 1);
         if (e.burningBox) {
             attack(s, 1);
-            if (!e.inWater) {
+            if (!e.wet) {   // 1.1.2: !isWet (before only the water: in the rain a fire block lit the player again)
                 ++s.fire;
                 if (s.fire == 0) s.fire = 300;
             }
         } else if (s.fire <= 0) {
             s.fire = -1;   // fireResistance
         }
+        if (e.wet && s.fire > 0) s.fire = -1;   // 1.1.2: Entity.moveEntity: wet (water or rain) puts the fire out ("random.fizz")
 
         // EntityPlayer.onLivingUpdate (modo pacífico): +1 punto cada 20 ticks (el original lo escribe como 'ticksExisted % 20 * 12 == 0')
         // (la regeneracion del modo pacifico la hace main.cpp solo con difficulty==0)

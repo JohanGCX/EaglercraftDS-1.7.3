@@ -653,6 +653,10 @@ namespace HostileAI {
                 sink.playerHit(s.slimeSize, s.x, s.z);
         }
 
+        // 1.1.2: Entity.moveEntity: an entity that isWet (in water or in the rain) stops burning. The daylight fire of zombies and
+        // skeletons (onLivingUpdate, above) is put out in the same tick, so in the Beta they do not burn while it rains
+        if (s.fire > 0 && (AnimalAI::inWater(s, w) || w.rainedOn(s.x, s.y, s.z))) s.fire = 0;
+
         // EntityCreeper.onUpdate: sin objetivo, la mecha se apaga de a poco
         if (s.hkind == H_CREEPER && !s.hasTarget && s.ignite > 0) {
             s.creeperState = -1;

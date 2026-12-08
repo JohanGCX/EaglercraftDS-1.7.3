@@ -1678,7 +1678,9 @@ Weather::load();
 
         // Un toque que empezo en la zona de camara y se arrastra sobre un boton no lo activa (igual que los minibotones, que solo cuentan al tocar)
         static bool camDragTouch = false;
-        if (keys_down & KEY_TOUCH) camDragTouch = !inventoryOpen && !craftingOpen && controlMode != 1 && GameplayHotbar::isTouchZone(touchXY.px, touchXY.py);
+        // 1.1.2: with MCPE Touch the touch zone is the camera in both control modes (xyba: instead of jumping)
+        const bool touchCamera = controlMode != 1 || Options::get().mcpeTouch;
+        if (keys_down & KEY_TOUCH) camDragTouch = !inventoryOpen && !craftingOpen && touchCamera && GameplayHotbar::isTouchZone(touchXY.px, touchXY.py);
         if (!(keys_held & KEY_TOUCH)) camDragTouch = false;
 
         bool btn1Touched = touching && !camDragTouch && GameplayHotbar::isButton1Touched(touchXY.px, touchXY.py);
@@ -1780,7 +1782,7 @@ Weather::load();
             // camara por botones: vale en los dos perfiles (en el normal vienen sin asignar y la camara va por touch)
             player->handleButtonLook((keys_held & Controls::key(Controls::LOOK_LEFT)) != 0, (keys_held & Controls::key(Controls::LOOK_RIGHT)) != 0,
                                      (keys_held & Controls::key(Controls::LOOK_UP)) != 0, (keys_held & Controls::key(Controls::LOOK_DOWN)) != 0);
-            if (controlMode == 1) {
+            if (!touchCamera) {   // xyba without MCPE Touch: the touch zone jumps (below)
                 player->handleTouch(false, touchXY.px, touchXY.py);
                 McpeTouch::reset();
             } else {
@@ -1939,7 +1941,7 @@ Weather::load();
         // Salto por touch — solo tiene sentido en modo botones, ya que
         // en modo normal esa zona ya se usa para mirar
         bool touchJumpHeld = false;
-        if (!uiBlocking && controlMode == 1) {
+        if (!uiBlocking && !touchCamera) {
             bool inGroundArea = GameplayHotbar::isTouchZone(touchXY.px, touchXY.py);
             touchJumpHeld = touching && inGroundArea;
         }
@@ -2038,7 +2040,7 @@ Weather::load();
         // A tap (Pocket Edition's BAI_BUILD | BAI_ATTACK) hits a mob or a painting in the crosshair, and otherwise places / uses (carts and
         // boats: ride / use, as the place key)
         const u32 MCPE_BREAK = 1u << 30, MCPE_PLACE = 1u << 29;
-        if (!uiBlocking && controlMode == 0 && Options::get().mcpeTouch) {
+        if (!uiBlocking && Options::get().mcpeTouch) {
             const McpeTouch::State& mt = McpeTouch::s();
             if (mt.breakDown) keys_down |= MCPE_BREAK;
             if (mt.breakHeld) keys_held |= MCPE_BREAK;
@@ -2643,6 +2645,12 @@ Weather::load();
             SheepManager::draw(*chunkManager, partialTick);
             MinecartManager::draw(*chunkManager, partialTick);
             BoatManager::draw(*chunkManager, partialTick);
+            // 1.1.2: the dropped items too go BEFORE the terrain (after it, a terrain that filled the GPU made them vanish), under the
+            // same share of the GPU as the mobs (MobCull::VERT_CAP / POLY_CAP)
+            for (int i = 0; i < MAX_DROPPED_ITEMS; i++) {
+                if (GFX_VERTEX_RAM_USAGE > MobCull::VERT_CAP || GFX_POLYGON_RAM_USAGE > MobCull::POLY_CAP) break;
+                droppedItems[i].draw(player->x, player->y, player->z, player->yaw, partialTick);
+            }
             { PROF(Prof::DRAW_ALL); chunkManager->drawAll(player->x, player->y, player->z, lookDirX, lookDirY, lookDirZ); }
             const u32 entsStartTicks = Prof::now();   // lo que se dibuja despues del terreno (mobs, objetos, particulas, clima, HUD...)
 
@@ -2651,9 +2659,6 @@ Weather::load();
                 drawBreakingOverlay(miningChunk, miningXi, miningYi, miningZi, progress);
             }
 
-            for (int i = 0; i < MAX_DROPPED_ITEMS; i++) {
-                droppedItems[i].draw(player->x, player->y, player->z, player->yaw, partialTick);
-            }
             FallingBlocks::draw(player->x, player->y, player->z, partialTick);
             Pistons::draw(player->x, player->y, player->z, partialTick);   // bloques que se estan moviendo
 
@@ -3020,6 +3025,8 @@ Weather::load();
                 // el cactus de la Beta tiene la caja 1/16 más chica: se lo toca aunque se quede a unos centímetros
                 env.cactus = chunkManager->typeInBox(BlockType::CACTUS, px - 0.45f, py - 1.77f, pz - 0.45f, px + 0.45f, py + 0.17f, pz + 0.45f);
                 env.fallLanded = player->takeFallDistance();
+                // 1.1.2: Entity.isWet: in water, or rained on at floor(posX, posY, posZ) (the player's posY is the eyes)
+                env.wet = env.inWater || (currentDimension == 0 && Weather::canRainAtWorld(player->x, player->y, player->z));
                 healthState.enabled = !pseudoCreativeOn() && !Options::get().noDamage;   // el toggle de daño solo vale en pacifico; pseudo-creative: sin daño
                 healthState.armorPoints = inventory->getTotalArmorValue();   // la armadura puesta reduce el daño (EntityPlayer.damageEntity)
                 static bool wasInWater = false;

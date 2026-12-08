@@ -8,7 +8,7 @@ A from-scratch port of Minecraft Beta 1.7.3 to the Nintendo DS, written in C++ w
 ![Platform](https://img.shields.io/badge/platform-Nintendo%20DS%20%2F%20DSi-red)
 ![Toolchain](https://img.shields.io/badge/toolchain-devkitARM%20%2B%20libnds-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
-![Status](https://img.shields.io/badge/version-1.1-brightgreen)
+![Status](https://img.shields.io/badge/version-1.1.2-brightgreen)
 
 </div>
 
@@ -28,9 +28,10 @@ Java code could be consulted (via the decompiled Eaglercraft sources), the logic
 and wherever the DS could not keep up, the deviation is deliberate and documented in
 [Known differences](#known-differences-from-beta-173).
 
-> **Status:** 1.1. The game is feature-complete for what the hardware can carry and has been tested on
-> emulators and real hardware. 1.1 brings 30 FPS, a longer view distance, world generation about three times faster and the original
-> Beta 1.7.3 menus (see [What's new in 1.1](#whats-new-in-11)). Bug reports are very welcome.
+> **Status:** 1.1.2. The game is feature-complete for what the hardware can carry and has been tested on
+> emulators and real hardware. 1.1 brought 30 FPS, a longer view distance, world generation about three times faster and the original
+> Beta 1.7.3 menus (see [What's new in 1.1](#whats-new-in-11)); 1.1.1 and 1.1.2 add quality-of-life options (MCPE-style touch controls,
+> Keep Inventory, a Beta-style keyboard) and fixes (see [CHANGELOG.md](CHANGELOG.md)). Bug reports are very welcome.
 
 ## What's new in 1.1
 

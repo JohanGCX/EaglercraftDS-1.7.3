@@ -43,7 +43,10 @@ static u32 s_rebuildFrameStart = 0;
 static bool s_rebuildDidOne = false;
 // Búfer de trabajo: cada banda se arma UNA vez aquí y se copia al tamaño justo (antes se armaba dos veces: una para contar y otra para escribir).
 // Si una banda no cabe (6144 words = 24 KB; una banda densa de hojas ronda 5000), se arma de nuevo directo en su búfer final.
-static int s_dlAllocFailFrames = 0;   // tras un fallo de memoria, no se reintenta ninguna banda durante unos cuadros
+static int s_dlAllocFailFrames = 0;
+static bool s_dlRamShort = false;
+static bool s_gpuCapHit = false;    // 1.1.2: drawAll cut terrain this frame (the live GPU cap)
+void Chunk::noteGpuCap() { s_gpuCapHit = true; }   // 1.1.2: a list did not fit in RAM this frame: adaptDetail shrinks the full-detail / draw distance   // tras un fallo de memoria, no se reintenta ninguna banda durante unos cuadros
 // 1.1: the display lists used to take the heap down to the last few KB, and then anything else that needed memory failed: the touch screen's
 // background (read from NitroFS when a world starts) came out black, the pumpkin blur and file I/O could fail. They now leave DL_HEAP_RESERVE
 // free. The free heap is measured (mallinfo) at most once per frame, the first time a list is allocated, and each allocation is subtracted.
@@ -194,6 +197,9 @@ void Chunk::freeLodList() {
 }
 
 static const Chunk* s_lakeOwner = nullptr;   // chunk que tiene en Lakes::res un lago calculado y sin escribir
+static bool s_lakeWait = false;              // 1.1.2: the last update only waited for s_lakeOwner
+const Chunk* Chunk::lakeOwner() { return s_lakeOwner; }
+bool Chunk::takeLakeWait() { const bool w = s_lakeWait; s_lakeWait = false; return w; }
 
 Chunk::~Chunk() {
     if (s_lakeOwner == this) s_lakeOwner = nullptr;
@@ -386,12 +392,18 @@ void Chunk::continueDisplayListRebuild(const ChunkManager* manager, int* rebuild
         if (half == 0) bandDirty.v[band] = 0;   // se limpia antes de armarla: si algo la ensucia mientras tanto, queda marcada otra vez
         const u32 halfStart = Prof::now();
 
-        if (dst[band]) { s_dlTotalBytes -= (int)((dst[band][0] + 1) * 4); if (s_heapFrame >= 0) s_heapFrame += (int)((dst[band][0] + 1) * 4); }   // 1.1: freed below
-        delete[] dst[band];
-        dst[band] = nullptr;
-        dstVerts[band] = 0;
+        // 1.1.2: the old list is freed only once the new one has its memory (or the band is empty): a band that does not fit keeps its
+        // old image instead of leaving a hole, and the frame's RAM shortage shrinks the distance (adaptDetail) until it fits
+        const int oldBytes = dst[band] ? (int)((dst[band][0] + 1) * 4) : 0;
+        auto freeOld = [&](bool credit) {   // credit: give its bytes back to this frame's heap count (not when the new list already counted them)
+            if (dst[band]) { s_dlTotalBytes -= oldBytes; if (credit && s_heapFrame >= 0) s_heapFrame += oldBytes; }
+            delete[] dst[band];
+            dst[band] = nullptr;
+            dstVerts[band] = 0;
+        };
 
         if (!hasContent) {
+            freeOld(true);
             if (half == 0) { displayListRebuildHalf = 1; } else { displayListRebuildHalf = 0; displayListRebuildBand++; }
             continue;
         }
@@ -401,15 +413,20 @@ void Chunk::continueDisplayListRebuild(const ChunkManager* manager, int* rebuild
         buildBandGeometry(scratch, band, manager, xBegin, xEnd);
         u32 bodyWords = scratch.finish();
 
+        if (bodyWords == 0) freeOld(true);
         if (bodyWords > 0) {
-            u32* buf = dlHeapAllows((1 + bodyWords) * 4) ? new (std::nothrow) u32[1 + bodyWords] : nullptr;
+            // the reserve is checked for the growth only (the old list is freed right after), as when it was freed first
+            const int growth = (int)((1 + bodyWords) * 4) - oldBytes;
+            u32* buf = (growth <= 0 || dlHeapAllows((u32)growth)) ? new (std::nothrow) u32[1 + bodyWords] : nullptr;
             if (!buf) {   // sin memoria: se reintenta la misma banda, pero no en cada cuadro ni desde cada chunk (cada intento arma la banda entera)
                 bandDirty.v[band] = 1;
                 displayListRebuildHalf = 0;
                 s_rebuildDidOne = true;
                 s_dlAllocFailFrames = 30;
+                s_dlRamShort = true;   // 1.1.2: the old list stays drawn; the distance shrinks so far lists are freed
                 break;
             }
+            freeOld(false);
             if (!scratch.overflowed()) {
                 memcpy(buf, s_dlScratch, (1 + bodyWords) * sizeof(u32)); // la palabra 0 ya trae el tamaño
                 flushList(buf);
@@ -1393,7 +1410,7 @@ bool Chunk::generateLakes(const ChunkManager* manager) {
         }
 
         if (!lakeBuilt) {
-            if (s_lakeOwner && s_lakeOwner != this) return false;   // otro chunk espera escribir su lago: la tabla de resultado es compartida
+            if (s_lakeOwner && s_lakeOwner != this) { s_lakeWait = true; return false; }   // otro chunk espera escribir su lago: la tabla de resultado es compartida
             // 1.1: up to 9 chunks evaluate the same lake (each writes its own part). The shape only depends on the seed of the source
             // chunk and on the terrain model, so the last few results are kept (bit-packed, 512 bytes each) and the neighbours reuse them.
             LakeMemo* hit = findMemo();
@@ -1929,7 +1946,7 @@ bool Chunk::buildLodList(bool coarse) {
     lodWallsBuilt = Options::get().lodWalls;
     if (words == 0) { lodDirty = false; lodCoarse = coarse; return true; }   // vacia: no hay nada que dibujar
     u32* buf = dlHeapAllows((1 + words) * 4) ? new (std::nothrow) u32[1 + words] : nullptr;
-    if (!buf) return false;
+    if (!buf) { s_dlRamShort = true; return false; }   // 1.1.2
     int verts;
     if (!b.overflowed()) {
         memcpy(buf, s_dlScratch, (1 + words) * sizeof(u32));
@@ -3233,7 +3250,8 @@ void Chunk::adaptDetail(int gpuPolys, int gpuVerts, u32 frameTicks, bool intelli
     static float s_ceilingReset = 0.0f;
     if (s_lastMode != (int)intelligent) { s_lastMode = (int)intelligent; s_detailDist = full; s_ceilingReset = 1.0f; }
     if (s_detailDist > full) s_detailDist = full;
-    const bool gpuFull = gpuPolys > 1900 || gpuVerts > 5700;
+    const bool gpuFull = gpuPolys > 1900 || gpuVerts > 5700 || s_gpuCapHit;   // 1.1.2: or the live cap of drawAll had to cut terrain
+    s_gpuCapHit = false;
     const bool gpuRoom = gpuPolys < 1700 && gpuVerts < 5100;
     // frameTicks: time since the previous drawn image. Slow: below ~16 fps; fast: above ~22 fps (pauses longer than 0,2 s are ignored)
     const bool valid = frameTicks > 0 && frameTicks < 33514u * 200;
@@ -3246,7 +3264,9 @@ void Chunk::adaptDetail(int gpuPolys, int gpuVerts, u32 frameTicks, bool intelli
     static int s_hold = 0;
     if (s_ceilingReset > 0.0f) { s_ceiling = full; s_hold = 0; s_ceilingReset = 0.0f; }
     if (s_ceiling > full) s_ceiling = full;
-    if (gpuFull || slow) {
+    const bool ramShort = s_dlRamShort;   // 1.1.2: a display list did not fit in RAM (DS Lite in max: edits stayed invisible)
+    s_dlRamShort = false;
+    if (gpuFull || slow || ramShort) {
         s_detailDist -= 1.0f;
         s_ceiling = s_detailDist;
         s_hold = 150;
@@ -3294,8 +3314,10 @@ void Chunk::draw(float playerX, float playerY, float playerZ,
     // as far terrain, so its block lists are neither built nor kept. They took the memory (~15 KB a chunk, ~430 KB in all) that the
     // far-terrain lists (1-3 KB) then could not get, and those chunks were drawn column by column every frame (~15-20 ms per frame).
     // Near again, the lists are built over a few frames while the far terrain is shown, as for a new chunk.
+    // 1.1.2: in max too: there the chunks beyond s_detailDist (its draw distance) are not drawn, or drawn as far terrain in the dsi ring,
+    // so their block lists only held RAM (with a DS Lite in max an edited band near the player could then not get its new list)
     const float keepDist = s_detailDist + 4.0f;
-    const bool farInSmart = lodMode && chunkDistSq > keepDist * keepDist;
+    const bool farInSmart = chunkDistSq > keepDist * keepDist;
     farInSmartMode = farInSmart;
     if (farInSmart && (displayListEverBuilt || displayListRebuildBand > 0 || displayListRebuildHalf > 0)) freeDisplayLists();
     if (!farInSmart && inWindow && displayListDirty && generationComplete && !cacheRecalcPending && !initialSkyLightPending &&
@@ -4674,8 +4696,12 @@ bool Chunk::generateBigOakTree(const ChunkManager* manager, int xi, int zi, int 
         bigTreePlaceLeafCluster(this, manager, branches[i].x, branches[i].y, branches[i].z, 4);
     }
 
+    // 1.1.2: WorldGenBigTree.func_529_c: the trunk goes up to basePos + (int)(heightLimit * 0.618) (at most heightLimit - 1), the
+    // height the branches also start from. It went up to the full height, one block above the top leaf cluster (a log on top of the leaves).
+    int trunkHeight = (int)((float)height * 0.618f);
+    if (trunkHeight >= height) trunkHeight = height - 1;
     int trunkBase[3] = {baseX, baseY, baseZ};
-    int trunkTop[3]  = {baseX, baseY + height, baseZ};
+    int trunkTop[3]  = {baseX, baseY + trunkHeight, baseZ};
     bigTreeDrawLine(this, manager, trunkBase, trunkTop, BlockType::OAK_LOG);
 
     for (int i = 0; i < branchCount; i++) {

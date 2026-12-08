@@ -2,6 +2,8 @@
 #include <stdlib.h>
 #include "HostileManager.h"
 #include "ExplosionDamage.h"
+#include "MobProf.h"
+#include "Weather.h"
 #include "Particles.h"
 #include "Sound.h"
 #include "HostileAI.h"
@@ -117,6 +119,8 @@ namespace {
         }
         BiomeType biomeAt(int i, int k) const { return cm.getBiomeAt((float)i + 0.5f, (float)k + 0.5f); }
         bool canSeeSky(int i, int j, int k) const { return rawSky(i, j, k) >= 14; }
+        // 1.1.2: World.canBlockBeRainedOn at the mob's position (mob coordinates), for Entity.isWet
+        bool rainedOn(double x, double y, double z) const { return !s_nether && Weather::canRainAtWorld((float)x, (float)y, (float)z); }
         bool isDay() const { return !s_nether && cm.getSkylightSubtract() < 4; }
         // World.rayTraceBlocks == null: se muestrea el segmento de a 0,25
         bool lineClear(double x0, double y0, double z0, double x1, double y1, double z1) const {   // 1.1: the fixed-point ray (ExplosionDamage.h)
@@ -537,6 +541,7 @@ void HostileManager::tick(const ChunkManager& cm, float px, float py, float pz, 
     const int pcx = AnimalAI::chunkOf(px), pcz = AnimalAI::chunkOf(pz);
     const AnimalAI::PlayerPos pl = { (double)px, (double)py, (double)pz, playerAlive };
     Sink sink;
+    const u32 profT0 = Prof::now();
 
     for (int i = 0; i < MAX_MOBS; i++) {
         Mob& m = s_mobs[i];
@@ -559,10 +564,14 @@ void HostileManager::tick(const ChunkManager& cm, float px, float py, float pz, 
             m.sqPrevPitch = m.sqPitch; m.sqPrevRoll = m.sqRoll; m.sqPrevTent = m.sqTent;
             continue;
         }
+        ++MobProf::c().hN;
         HostileAI::tick(m, w, s_rng, pl, sink);
         if (m.active && m.hkind != H_GHAST) Partial::mobWalked(cm, m);   // pisotea la tierra de cultivo (el ghast vuela)
         collectDeath(m);
     }
+    const u32 profT1 = Prof::now();
+    MobProf::c().hAi += profT1 - profT0;
+    struct ProfRest { u32 t; ~ProfRest() { MobProf::c().hSpawn += Prof::now() - t; } } profRest = { profT1 };   // the rest of this function
     // (el empuje entre mobs -Entity.applyEntityCollision- lo hace SheepManager con todos a la vez: ovejas, animales y estos)
 
     if (s_pendingCount > 0) spawnPendingWolves(w, pl, pcx, pcz);

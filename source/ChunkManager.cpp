@@ -561,13 +561,29 @@ void ChunkManager::update(float playerX, float playerZ) {
         }
     }
 
+    // 1.1.2: the chunk that owns the shared lake table goes first, wherever it is in the order (even outside the window), so it writes
+    // its lake and frees the table. Before, when the 3-5 nearest unfinished chunks were all waiting for it and it was not among them (or
+    // a recentre had left it outside the window), it never got a turn and the world never finished loading (most likely in the dsi
+    // window, with many chunks in the lake phase at once).
+    int ownerSlot = -1;
+    if (const Chunk* owner = Chunk::lakeOwner()) {
+        for (int i = 0; i < maxChunks; i++) if (slotUsed[i] && chunks[i] == owner) { ownerSlot = i; break; }
+        if (ownerSlot >= 0 && !Governor::skipHeavy() && Chunk::heavyBudgetLeft()) {
+            Chunk::takeLakeWait();
+            chunks[ownerSlot]->update(this);
+            processedHeavy++;
+        }
+    }
+
     for (int k = 0; k < heavyCount; k++) {
         int i = heavyOrder[k];
+        if (i == ownerSlot) continue;   // already had its turn above
         if (processedHeavy >= MAX_CONCURRENT_HEAVY_CHUNKS || Governor::skipHeavy()) continue;   // Governor: tras un cuadro lento se salta el trabajo pesado
         if (!Chunk::heavyBudgetLeft()) break;
 
+        Chunk::takeLakeWait();
         chunks[i]->update(this);
-        processedHeavy++;
+        if (!Chunk::takeLakeWait()) processedHeavy++;   // 1.1.2: a chunk that only waited for the lake table does not use a turn
 
         bool isCompleteNow = chunks[i]->isGenerationComplete();
         if (isCompleteNow && !wasComplete[i]) {
@@ -908,12 +924,22 @@ void ChunkManager::drawAll(float playerX, float playerY, float playerZ, float lo
         }
     }
 
-    int vertBudget = 1 << 30; // 1.1: no soft cap (it cut single bands out of far chunks); the real GPU limit is handled by Chunk::adaptDetail
+    int vertBudget = 1 << 30; // 1.1: no fixed soft cap (it cut single bands out of far chunks); 1.1.2: set per chunk from the GPU's own count, below
     int rebuildBandBudget = Governor::skipHeavy() ? 0 : 64; // 64 ya no limita en la práctica: manda el presupuesto de tiempo; 0 = Governor salta las listas este cuadro
     Chunk::beginRebuildFrame();
 
+    // 1.1.2: a live cap on what the GPU already holds this frame. The DS keeps at most 2048 polygons and 6144 vertices per frame and drops
+    // everything sent after that (with the dsi window, max and stretched LOD walls the terrain alone could reach it: broken lines, and the
+    // dropped items, particles... drawn after the terrain vanished). The geometry engine counts what it has kept so far (after clipping),
+    // so before each chunk the vertex budget is what is left under VERT_LIMIT; the chunks go nearest first, so what is cut is the farthest
+    // terrain, in the fog. The rebuilds still run (Chunk::draw does them before drawing). A cut also tells adaptDetail the GPU is full.
+    const int VERT_LIMIT = 5500, POLY_LIMIT = 1850;   // room left for what comes after the terrain (items, particles, clouds, weather)
+    bool capNoted = false;
     for (int k = 0; k < drawCount; k++) {
         int i = drawOrder[k];
+        const int usedV = GFX_VERTEX_RAM_USAGE, usedP = GFX_POLYGON_RAM_USAGE;
+        vertBudget = (usedP > POLY_LIMIT || usedV >= VERT_LIMIT) ? 0 : VERT_LIMIT - usedV;
+        if (vertBudget == 0 && !capNoted) { capNoted = true; Chunk::noteGpuCap(); }
         chunks[i]->setVisibleSections(visMask[i]);   // 1.1: cave culling
         chunks[i]->draw(playerX, playerY, playerZ, lookDirX, lookDirY, lookDirZ, this, &vertBudget, &rebuildBandBudget);
     }

@@ -119,13 +119,14 @@ public:
     static void beginRebuildWindow(u32 ticks);
     bool wantsFirstBuild() const {
         return inWindow && displayListDirty && generationComplete && !cacheRecalcPending && !initialSkyLightPending && !displayListEverBuilt &&
-               !farInSmartMode;   // 1.1: drawn as far terrain on purpose (smart render): no block lists
+               !farInSmartMode;   // 1.1: beyond the detail / draw distance on purpose (1.1.2: any render mode): no block lists
     }
     bool isFarInSmart() const { return farInSmartMode; }
     void prebuildDisplayList(const class ChunkManager* manager) { continueDisplayListRebuild(manager, nullptr); }
     // 1.1: chunks closer than this (blocks, to the nearest edge) are drawn with full blocks, farther ones as flat LOD tops. Adapted every
     // drawn frame by adaptDetail (render option max / intelligent).
     static void adaptDetail(int gpuPolys, int gpuVerts, u32 frameTicks, bool intelligent);
+    static void noteGpuCap();   // 1.1.2: ChunkManager::drawAll cut terrain to stay under the GPU limit this frame (adaptDetail: GPU full)
     static float detailDistance();
     static void drawStats(int& fallbackMax, int& allocFails, int& fallbackMs10);   // 1.1: spikes.txt status line (see Chunk.cpp), resets them
     static void setLodSkySubtract(int v);   // 1.1: far terrain lighting
@@ -134,6 +135,11 @@ public:
     static void structText(char* buf, int size);
     void scheduleFullRefresh();
     static void beginHeavyFrame();
+    // 1.1.2: the lake result table (Lakes::res) is shared: the chunk that built a lake owns it until its next update writes it, and the
+    // other chunks in the lake phase wait. lakeOwner() lets ChunkManager give the owner its turn first; takeLakeWait() is true when the
+    // last update() only waited for it (did no work), so that wait does not use one of the frame's heavy turns.
+    static const Chunk* lakeOwner();
+    static bool takeLakeWait();
     static void setBudgetPercent(int percent);   // escala los presupuestos de tiempo de este cuadro (Governor): 100 = normales
     static bool heavyBudgetLeft();
     static bool heavyBudgetBoosted();   // 1.1: this frame has more than the normal heavy budget (an iteration that neither draws nor ticks)
@@ -202,7 +208,7 @@ private:
         BandFlags() { for (int i = 0; i < DL_BAND_COUNT; i++) v[i] = 1; }
     } bandDirty;
     bool displayListDirty = true;
-    bool farInSmartMode = false;   // 1.1: last draw: smart render and beyond the detail distance + 4 (Chunk::draw), block lists freed
+    bool farInSmartMode = false;   // 1.1: last draw: beyond the detail distance + 4 (Chunk::draw; 1.1.2: also in max), block lists freed
     // Lista de dibujo del camino LOD (la capa superior de todo el chunk, una sola llamada en vez de 64 quads por cuadro con aritmetica de punto flotante por software)
     u32* dlLod = nullptr;
     int dlLodVerts = 0;

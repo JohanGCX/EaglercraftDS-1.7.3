@@ -3,7 +3,8 @@
 
 #include <nds.h>
 
-// 1.1.1: Controls -> "MCPE Touch" (normal mode only): the touch zone works as in Minecraft Pocket Edition. Port of UnifiedTurnBuild
+// 1.1.1: Controls -> "MCPE Touch" (1.1.2: both control modes; in xyba the touch zone then looks instead of jumping, and Jump gets SELECT
+// if it had no button): the touch zone works as in Minecraft Pocket Edition. Port of UnifiedTurnBuild
 // (Pocket Edition 0.6.1, client/player/input/touchscreen/TouchInputHolder.h), with the crosshair as the target (the DS draws the world on
 // the other screen, so the stylus cannot point at a block):
 //  - dragging turns the camera (Player::handleTouch, unchanged);

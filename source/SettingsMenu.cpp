@@ -116,7 +116,7 @@ void refreshButton(Button& b, char* t) {
         case D_FPS60: snprintf(t, n, "60 FPS: %s", onOff(o.fps60)); break;
         case D_CREATIVE: snprintf(t, n, "Pseudo-Creative: %s", onOff(o.pseudoCreative)); break;
         case D_KEEPINV: snprintf(t, n, "Keep Inventory: %s", onOff(o.keepInventory)); break;
-        case C_MCPE: snprintf(t, n, "%s", onOff(mode == 0 && o.mcpeTouch)); b.enabled = mode == 0; break;   // xyba: always off
+        case C_MCPE: snprintf(t, n, "%s", onOff(o.mcpeTouch)); break;   // 1.1.2: both modes
         case C_MODE: snprintf(t, n, "Mode: %s", mode == 1 ? "XYBA" : "Normal"); break;
         case C_RESET: snprintf(t, n, "Reset Profile"); break;
         default: {   // GuiControls: the key, between "> <" while it waits for the new one
@@ -177,7 +177,7 @@ void redraw() {
         for (int i = 0; i < s_screen.count; i++) {
             const Button& b = s_btn[i];
             if (b.id >= C_ACTION) drawString(fb, actionLabel(b.id - C_ACTION), b.x + b.w + 4, b.y + (b.h - 8) / 2, 0xFFFFFF);
-            else if (b.id == C_MCPE) drawString(fb, "MCPE Touch", b.x + b.w + 4, b.y + (b.h - 8) / 2, b.enabled ? 0xFFFFFF : 0xA0A0A0);
+            else if (b.id == C_MCPE) drawString(fb, "MCPE Touch", b.x + b.w + 4, b.y + (b.h - 8) / 2, 0xFFFFFF);
         }
     }
     if (s_view != VIEW_OPTIONS && s_hint >= 0) {
@@ -295,7 +295,11 @@ void change(int id, int dir, bool wrap) {
         case D_FPS60: o.fps60 = !o.fps60; break;
         case D_CREATIVE: o.pseudoCreative = !o.pseudoCreative; break;
         case D_KEEPINV: o.keepInventory = !o.keepInventory; break;
-        case C_MCPE: if (o.controlMode != 1) o.mcpeTouch = !o.mcpeTouch; break;
+        case C_MCPE:
+            o.mcpeTouch = !o.mcpeTouch;
+            // 1.1.2: in xyba the touch zone was the jump; with MCPE Touch it is the camera, so Jump gets SELECT if it has no button
+            if (o.mcpeTouch && o.controlMode == 1 && Controls::getKey(1, Controls::JUMP) == 0) { Controls::bind(1, Controls::JUMP, KEY_SELECT); Controls::save(); }
+            break;
         case C_MODE: o.controlMode = o.controlMode == 1 ? 0 : 1; break;   // the active profile (and how the touch screen behaves)
         default:
             if (id >= C_ACTION) {   // L / R cycle the action's key without waiting for one

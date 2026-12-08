@@ -39,7 +39,7 @@ namespace Options {
         bool music;                // musica de fondo (Music.cpp, /mcdsefiles/music/*.mus): on / off. Al final de la struct: el inicializador de Options.cpp es posicional
         bool keepInventory;        // 1.1.1: debug option / debug menu "Keep Inventory": on death nothing is dropped and the inventory stays. Byte 39, default off
         bool mcpeTouch;            // 1.1.1: Controls "Touch: MCPE": the touch zone works as in Pocket Edition (drag looks, hold breaks, tap places).
-                                   // Normal mode only (xyba always behaves as off). Byte 40, default off
+                                   // 1.1.2: both modes (in xyba the touch zone then turns the camera instead of jumping). Byte 40, default off
     };
 
     Data& get();
