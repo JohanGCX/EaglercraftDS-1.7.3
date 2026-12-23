@@ -117,14 +117,15 @@ namespace {
     u32 be32(const u8* p) { return ((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | p[3]; }
 
     // Tamano del PNG (cabecera IHDR). Vale 64 x 32 (clasica) o 64 x 64 (moderna), y lo mismo multiplicado por 2, 4 u 8 (HD).
-    bool skinSize(const char* path, int& w, int& h) {
+    bool skinSize(const char* path, int& w, int& h, bool* interlaced = nullptr) {
         FILE* f = fopen(path, "rb");
         if (!f) return false;
-        u8 b[24];
+        u8 b[29];   // signature, IHDR length and type, width, height, depth, colour type, compression, filter, interlace
         const bool ok = fread(b, 1, sizeof(b), f) == sizeof(b);
         fclose(f);
         if (!ok || b[0] != 0x89 || b[1] != 'P' || memcmp(b + 12, "IHDR", 4) != 0) return false;
         w = (int)be32(b + 16); h = (int)be32(b + 20);
+        if (interlaced) *interlaced = b[28] != 0;
         const int s = w / 64;
         return w == 64 * s && (s == 1 || s == 2 || s == 4 || s == 8) && (h == w || h * 2 == w);
     }
@@ -150,6 +151,8 @@ namespace {
         if (!validate(name, &w, &h)) { s_err = "not a 64x32 or 64x64 skin"; return false; }
         char p[128];
         snprintf(p, sizeof(p), "%s/%s", SKINS_DIR, name);
+        bool interlaced = false;   // 1.2: not supported: say so (saving the PNG again without interlacing fixes it)
+        if (skinSize(p, w, h, &interlaced) && interlaced) { s_err = "interlaced PNG"; return false; }
         FILE* f = fopen(p, "rb");
         if (!f) { s_err = "cannot read the skin"; return false; }
         fseek(f, 0, SEEK_END);
@@ -227,21 +230,23 @@ int Skins::scan(TexturePack::Entry* out, int max) {
     if (!d) return 0;
     int n = 0;
     struct dirent* e;
-    while (n < max && (e = readdir(d)) != nullptr) {
-        if (e->d_name[0] == '.' || strlen(e->d_name) >= sizeof(out[n].name)) continue;
+    // 1.2: every file is looked at and the list keeps the first `max` in name order (before, the first `max` the SD card gave, sorted after)
+    while ((e = readdir(d)) != nullptr) {
+        if (e->d_name[0] == '.' || strlen(e->d_name) >= sizeof(out[0].name)) continue;
+        if (n == max && strcasecmp(e->d_name, out[n - 1].name) >= 0) continue;   // full, and after the last one kept
         if (!validate(e->d_name)) continue;   // solo PNG de 64 x 32 o 64 x 64 (o HD)
-        strcpy(out[n].name, e->d_name);
+        int j = n < max ? n++ : n - 1;        // full: the last one goes
+        while (j > 0 && strcasecmp(out[j - 1].name, e->d_name) > 0) { out[j] = out[j - 1]; j--; }
+        TexturePack::Entry& en = out[j];
+        strcpy(en.name, e->d_name);
         int l = (int)strlen(e->d_name) - 4;   // sin ".png"
-        if (l > (int)sizeof(out[n].title) - 1) l = (int)sizeof(out[n].title) - 1;
-        memcpy(out[n].title, e->d_name, (size_t)l);
-        out[n].title[l] = 0;
-        out[n].desc[0] = 0;
-        out[n].zip = false;
-        n++;
+        if (l > (int)sizeof(en.title) - 1) l = (int)sizeof(en.title) - 1;
+        memcpy(en.title, e->d_name, (size_t)l);
+        en.title[l] = 0;
+        en.desc[0] = 0;
+        en.zip = false;
     }
     closedir(d);
-    for (int i = 1; i < n; i++)
-        for (int j = i; j > 0 && strcasecmp(out[j - 1].name, out[j].name) > 0; j--) { TexturePack::Entry t = out[j]; out[j] = out[j - 1]; out[j - 1] = t; }
     return n;
 }
 

@@ -31,7 +31,7 @@ void Options::load() {
     s_data.debugCoordsOnly = false;
     s_data.renderQuality = 0;
     s_data.oldMobSpawnLimit = false;
-    s_data.oldTerrainGenerator = false;
+    s_data.terrainChoice = 0;
     s_data.lookSensitivity = 10;   // 100 %
     s_data.guiScale = 1;           // normal (2x, the 1.0.x size)
     s_data.frameRate30 = true;     // 30 fps
@@ -44,9 +44,11 @@ void Options::load() {
     s_data.fpsCoords = false;
     s_data.keepInventory = false;
     s_data.mcpeTouch = false;
+    s_data.viewBobbing = true;
+    s_data.lrJump = false;
     FILE* f = fopen(OPTIONS_PATH, "rb");
     if (!f) return;
-    unsigned char buf[41];
+    unsigned char buf[43];
     size_t n = fread(buf, 1, sizeof(buf), f);
     if (n >= 5 && memcmp(buf, "MCO1", 4) == 0) {
         s_data.debugLargeChest = (buf[4] & 1) != 0;
@@ -71,7 +73,7 @@ void Options::load() {
         if (n >= 22) s_data.spikeLog = (buf[21] == 1);
         if (n >= 23) s_data.debugCoordsOnly = (buf[22] == 1);
         if (n >= 24) s_data.oldMobSpawnLimit = (buf[23] == 1);
-        if (n >= 25) s_data.oldTerrainGenerator = (buf[24] == 1);
+        if (n >= 25) s_data.terrainChoice = buf[24] <= 3 ? buf[24] : 0;   // 1.2: 0/1 as the old ON/OFF; 2 = Instant, 3 = Superflat
         if (n >= 29) s_data.musicWait = (buf[28] <= 2) ? buf[28] : 1;
         if (n >= 28) s_data.musicVolume = (buf[27] <= 5) ? buf[27] : 3;   // byte 26: reservado (era fastMusic en una version de prueba)
         if (n >= 26) s_data.music = (buf[25] != 0);   // appended at the end: older files keep music on
@@ -85,23 +87,82 @@ void Options::load() {
         if (n >= 39) s_data.fpsCoords = (buf[38] != 0);              // 1.1, appended
         if (n >= 40) s_data.keepInventory = (buf[39] != 0);          // 1.1.1, appended
         if (n >= 41) s_data.mcpeTouch = (buf[40] != 0);              // 1.1.1, appended
+        if (n >= 42) s_data.viewBobbing = (buf[41] != 0);            // 1.2, appended
+        if (n >= 43) s_data.lrJump = (buf[42] != 0);                 // 1.2, appended
         if (n >= 31) s_data.guiScale = (buf[30] <= 3) ? buf[30] : 1;   // 1.1, appended (0 = 9 px, 1 = 18 px default, 2 = 12 px, 3 = 15 px)
         if (n >= 30) s_data.lookSensitivity = (buf[29] >= 1 && buf[29] <= 20) ? buf[29] : 10;   // 1.1, appended: older files keep 100 %
     }
     fclose(f);
 }
 
+// 1.2: local multiplayer preset: the player's own values while it is active
+static bool s_preset = false;
+static unsigned char s_ownChunkMode = 1;
+
+void Options::beginPreset(unsigned char chunkMode) {
+    if (!s_preset) s_ownChunkMode = s_data.chunkMode;
+    s_preset = true;
+    s_data.chunkMode = chunkMode;
+}
+
+void Options::endPreset() {
+    if (!s_preset) return;
+    s_preset = false;
+    s_data.chunkMode = s_ownChunkMode;
+}
+
+bool Options::presetActive() { return s_preset; }
+
+static bool s_guest = false, s_guestOp = false;
+static bool s_ownNoDamage = false, s_ownCreative = false, s_ownKeepInv = false;
+
+void Options::beginGuestRules() {
+    if (!s_guest) { s_ownNoDamage = s_data.noDamage; s_ownCreative = s_data.pseudoCreative; s_ownKeepInv = s_data.keepInventory; }
+    s_guest = true; s_guestOp = false;
+    s_data.noDamage = false; s_data.pseudoCreative = false; s_data.keepInventory = false;
+}
+
+void Options::endGuestRules() {
+    if (!s_guest) return;
+    s_guest = false; s_guestOp = false;
+    s_data.noDamage = s_ownNoDamage; s_data.pseudoCreative = s_ownCreative; s_data.keepInventory = s_ownKeepInv;
+}
+
+void Options::setGuestOp(bool op) {
+    if (!s_guest) return;
+    s_guestOp = op;
+    if (!op) { s_data.noDamage = false; s_data.pseudoCreative = false; }   // revoking OP turns them off
+}
+
+void Options::setGuestKeepInventory(bool on) { if (s_guest) s_data.keepInventory = on; }
+bool Options::guestActive() { return s_guest; }
+bool Options::guestLocked() { return s_guest && !s_guestOp; }
+
+static bool saveFile();
+
 bool Options::save() {
+    if (!s_preset && !s_guest) return saveFile();
+    // the file keeps the player's own values (the preset and the guest rules only last while the game is shared)
+    const Data keep = s_data;
+    if (s_preset) s_data.chunkMode = s_ownChunkMode;
+    if (s_guest) { s_data.noDamage = s_ownNoDamage; s_data.pseudoCreative = s_ownCreative; s_data.keepInventory = s_ownKeepInv; }
+    const bool ok = saveFile();
+    s_data = keep;
+    return ok;
+}
+
+static bool saveFile() {
     FILE* f = fopen(OPTIONS_PATH, "wb");
     if (!f) return false;
-    unsigned char buf[41] = { 'M', 'C', 'O', '1', (unsigned char)(s_data.debugLargeChest ? 1 : 0), s_data.chunkMode,
+    unsigned char buf[43] = { 'M', 'C', 'O', '1', (unsigned char)(s_data.debugLargeChest ? 1 : 0), s_data.chunkMode,
                               s_data.seedMode, (unsigned char)(s_data.customSeedSet ? 1 : 0),
                               (unsigned char)(s_data.customSeed & 0xFF), (unsigned char)((s_data.customSeed >> 8) & 0xFF),
                               (unsigned char)((s_data.customSeed >> 16) & 0xFF), (unsigned char)((s_data.customSeed >> 24) & 0xFF),
-                              s_data.controlMode, (unsigned char)(s_data.autoJump ? 1 : 0), (unsigned char)(s_data.clockCompassInvUpdate ? 1 : 0), (unsigned char)(s_data.particles ? 1 : 0), (unsigned char)(s_data.sound ? 1 : 0), (unsigned char)(s_data.inventoryMap ? 0 : 1), (unsigned char)(s_data.debugScreenOptions ? 1 : 0), s_data.difficulty, s_data.renderQuality, (unsigned char)(s_data.spikeLog ? 1 : 0), (unsigned char)(s_data.debugCoordsOnly ? 1 : 0), (unsigned char)(s_data.oldMobSpawnLimit ? 1 : 0), (unsigned char)(s_data.oldTerrainGenerator ? 1 : 0), (unsigned char)(s_data.music ? 1 : 0), 0, s_data.musicVolume, s_data.musicWait, s_data.lookSensitivity, s_data.guiScale, (unsigned char)(s_data.frameRate30 ? 1 : 0), (unsigned char)(s_data.fog ? 1 : 0), s_data.lodWalls, (unsigned char)(s_data.fps60 ? 1 : 0),
+                              s_data.controlMode, (unsigned char)(s_data.autoJump ? 1 : 0), (unsigned char)(s_data.clockCompassInvUpdate ? 1 : 0), (unsigned char)(s_data.particles ? 1 : 0), (unsigned char)(s_data.sound ? 1 : 0), (unsigned char)(s_data.inventoryMap ? 0 : 1), (unsigned char)(s_data.debugScreenOptions ? 1 : 0), s_data.difficulty, s_data.renderQuality, (unsigned char)(s_data.spikeLog ? 1 : 0), (unsigned char)(s_data.debugCoordsOnly ? 1 : 0), (unsigned char)(s_data.oldMobSpawnLimit ? 1 : 0), s_data.terrainChoice, (unsigned char)(s_data.music ? 1 : 0), 0, s_data.musicVolume, s_data.musicWait, s_data.lookSensitivity, s_data.guiScale, (unsigned char)(s_data.frameRate30 ? 1 : 0), (unsigned char)(s_data.fog ? 1 : 0), s_data.lodWalls, (unsigned char)(s_data.fps60 ? 1 : 0),
                               (unsigned char)(s_data.pseudoCreative ? 1 : 0), (unsigned char)(s_data.minimap ? 1 : 0),
                               (unsigned char)(s_data.noDamage ? 1 : 0), (unsigned char)(s_data.fpsCoords ? 1 : 0),
-                              (unsigned char)(s_data.keepInventory ? 1 : 0), (unsigned char)(s_data.mcpeTouch ? 1 : 0) };
+                              (unsigned char)(s_data.keepInventory ? 1 : 0), (unsigned char)(s_data.mcpeTouch ? 1 : 0),
+                              (unsigned char)(s_data.viewBobbing ? 1 : 0), (unsigned char)(s_data.lrJump ? 1 : 0) };
     const bool ok = fwrite(buf, 1, sizeof(buf), f) == sizeof(buf);
     fclose(f);
     return ok;

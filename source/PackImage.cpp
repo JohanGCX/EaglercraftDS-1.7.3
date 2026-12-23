@@ -238,13 +238,14 @@ namespace {
     void emitRow(Rows& r) {
         const uint8_t* x = r.cur + 1;
         const int s = r.scale;
+        const int st = r.depth == 16 ? 2 : 1;   // 1.2: 16-bit samples: their high byte (big endian, first)
         for (int i = 0; i < r.w; i++) {
             int R, G, B, A = 255;
             switch (r.ctype) {
-                case 6: R = x[i * 4]; G = x[i * 4 + 1]; B = x[i * 4 + 2]; A = x[i * 4 + 3]; break;
-                case 2: R = x[i * 3]; G = x[i * 3 + 1]; B = x[i * 3 + 2]; if (r.keyOn && R == r.keyR && G == r.keyG && B == r.keyB) A = 0; break;
-                case 4: R = G = B = x[i * 2]; A = x[i * 2 + 1]; break;
-                case 0: R = G = B = x[i]; if (r.keyOn && R == r.keyR) A = 0; break;
+                case 6: R = x[i * 4 * st]; G = x[(i * 4 + 1) * st]; B = x[(i * 4 + 2) * st]; A = x[(i * 4 + 3) * st]; break;
+                case 2: R = x[i * 3 * st]; G = x[(i * 3 + 1) * st]; B = x[(i * 3 + 2) * st]; if (r.keyOn && R == r.keyR && G == r.keyG && B == r.keyB) A = 0; break;
+                case 4: R = G = B = x[i * 2 * st]; A = x[(i * 2 + 1) * st]; break;
+                case 0: R = G = B = x[i * st]; if (r.keyOn && R == r.keyR) A = 0; break;
                 default: {   // 3: paleta
                     int idx;
                     if (r.depth == 8) idx = x[i];
@@ -321,8 +322,8 @@ bool PackImage::decodePng(const uint8_t* png, uint32_t len, uint16_t* out, int o
             memcpy(r.plte, data, clen > 768 ? 768 : clen);
         } else if (!memcmp(type, "tRNS", 4)) {
             if (r.ctype == 3) memcpy(r.trns, data, clen > 256 ? 256 : clen);
-            else if (r.ctype == 0 && clen >= 2) { r.keyOn = true; r.keyR = data[1]; }
-            else if (r.ctype == 2 && clen >= 6) { r.keyOn = true; r.keyR = data[1]; r.keyG = data[3]; r.keyB = data[5]; }
+            else if (r.ctype == 0 && clen >= 2) { r.keyOn = true; r.keyR = data[r.depth == 16 ? 0 : 1]; }   // 16-bit: compared on the high byte
+            else if (r.ctype == 2 && clen >= 6) { const int o = r.depth == 16 ? 0 : 1; r.keyOn = true; r.keyR = data[o]; r.keyG = data[2 + o]; r.keyB = data[4 + o]; }
         } else if (!memcmp(type, "IDAT", 4)) {
             rd.p = data; rd.left = clen;
             break;
@@ -335,11 +336,11 @@ bool PackImage::decodePng(const uint8_t* png, uint32_t len, uint16_t* out, int o
     r.outW = outW;
     int channels;
     switch (r.ctype) {
-        case 0: channels = 1; if (r.depth != 8) return false; break;
-        case 2: channels = 3; if (r.depth != 8) return false; break;
+        case 0: channels = 1; if (r.depth != 8 && r.depth != 16) return false; break;   // 1.2: 16 bits per channel too
+        case 2: channels = 3; if (r.depth != 8 && r.depth != 16) return false; break;
         case 3: channels = 1; if (r.depth != 1 && r.depth != 2 && r.depth != 4 && r.depth != 8) return false; break;
-        case 4: channels = 2; if (r.depth != 8) return false; break;
-        case 6: channels = 4; if (r.depth != 8) return false; break;
+        case 4: channels = 2; if (r.depth != 8 && r.depth != 16) return false; break;
+        case 6: channels = 4; if (r.depth != 8 && r.depth != 16) return false; break;
         default: return false;
     }
     r.bpp = (channels * r.depth + 7) / 8;

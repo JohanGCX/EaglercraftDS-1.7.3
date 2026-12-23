@@ -390,11 +390,27 @@ void Texture::reloadEntityTextures() {
 
 // Debug screen: walks libnds' texture allocator (glGlob->vramBlocks[0] spans banks A..D) and counts the free space that lies in banks
 // currently mapped as texture memory. "largest" is the biggest single free block, i.e. the biggest texture that would still fit.
+#ifdef __BLOCKSDS__
+// 1.2: BlocksDS keeps the allocator in libnds' videoGL.c (gl_hidden_globals glGlob, not in a header). Only its first member is
+// needed: the texture block list. These mirror the structs of the BlocksDS version in use; check them if BlocksDS changes videoGL.c.
+extern "C" {
+struct BlkSingle { u32 indexOut; u8* AddrSet; BlkSingle* node[4]; u32 blockSize; };
+struct BlkVram { u8 *startAddr, *endAddr; BlkSingle* firstBlock; };
+struct BlkGlob { BlkVram* vramBlocksTex; };
+extern BlkGlob glGlob;
+}
+#endif
+
 void Texture::vramStats(int& freeKB, int& largestKB) {
     u32 freeBytes = 0, largest = 0;
     const u32 cr = VRAM_CR;   // control bytes of banks A, B, C, D
+#ifdef __BLOCKSDS__
+    const BlkVram* mb = glGlob.vramBlocksTex;
+    for (const BlkSingle* b = mb ? mb->firstBlock : nullptr; b; b = b->node[1]) {
+#else
     const s_vramBlock* mb = glGlob->vramBlocks[0];
     for (const s_SingleBlock* b = mb ? mb->firstBlock : nullptr; b; b = b->node[1]) {
+#endif
         if (b->indexOut) continue;   // allocated
         const u32 start = (u32)b->AddrSet, end = start + b->blockSize;
         for (int bank = 0; bank < 4; bank++) {

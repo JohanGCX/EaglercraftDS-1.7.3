@@ -34,6 +34,7 @@ public:
     static void getWorldFolderPath(int worldNum, char* outPath);
     static bool worldSlotExists(int worldNum);
     static int findFreeWorldSlot();
+    static int listWorldSlots(bool* present, int max);   // 1.2: present[1..max] = which worldN folders exist (one directory read)
 
     // Nombre del mundo (archivo name.dat dentro de su carpeta; sin el, el mundo se llama "World N")
     static bool readWorldName(int worldNum, char* outName, int capacity);   // false si no tiene nombre propio
@@ -46,6 +47,9 @@ public:
     // ser worldN (sin volver a moverse) desde ahí en adelante.
     static void beginSessionNew();
     static bool beginSessionLoad(int worldNum);
+    // 1.2: guest of a local multiplayer game: nothing of the host's world is saved here. The active folder is an empty scratch folder
+    // (.guestworld, wiped each time) so that a stray write can never land in one of this console's own worlds.
+    static void beginSessionGuest();
     static void commitSession(); // no-op si ya se publicó antes en esta sesión
     static void getActiveWorldPath(char* outPath);   // carpeta de la DIMENSIÓN activa (worldN, o worldN/DIM-1 en el Nether)
     static void getActiveFilePath(const char* filename, char* outPath); // archivo dentro de la carpeta de la dimensión activa

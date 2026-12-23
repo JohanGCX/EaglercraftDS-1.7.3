@@ -16,6 +16,8 @@ namespace {
     AnimalAI::Rng s_rng;
     bool s_enabled = false;
     int s_riding = -1;                 // indice del cerdo que monta el jugador
+    int s_guestRidingAt[3] = { -1, -1, -1 };   // 1.2: the ones the guest(s) of a local multiplayer game ride (host; 1.3: up to 3)
+    bool guestRides(int i) { return i >= 0 && (i == s_guestRidingAt[0] || i == s_guestRidingAt[1] || i == s_guestRidingAt[2]); }
     bool s_forcedPending = false; float s_forcedX = 0, s_forcedY = 0, s_forcedZ = 0;
     int s_spawnTimer = 0;
 
@@ -93,7 +95,7 @@ void AnimalManager::clear(unsigned int seed) {
     s_rng = AnimalAI::Rng(seed ^ 0x7F4A7C15u);
     s_spawnTimer = 200;               // el primero aparece a los 4 segundos
     s_dropHead = s_dropCount = 0;
-    s_riding = -1; s_forcedPending = false;
+    s_riding = -1; s_forcedPending = false; s_guestRidingAt[0] = s_guestRidingAt[1] = s_guestRidingAt[2] = -1;
 }
 
 void AnimalManager::explosionDamage(const ChunkManager& cm, double ex, double ey, double ez, float size) {
@@ -110,6 +112,7 @@ void AnimalManager::explosionDamage(const ChunkManager& cm, double ex, double ey
 }
 
 void AnimalManager::setActive(bool active) { s_enabled = active; }
+Animal* AnimalManager::animalArray() { return s_animals; }
 
 int AnimalManager::count() {
     int n = 0;
@@ -128,9 +131,9 @@ void AnimalManager::tick(const ChunkManager& cm, float px, float py, float pz) {
         Animal& a = s_animals[i];
         if (!a.active) continue;
         if (!(fabs(a.x) < 1.0e6 && fabs(a.z) < 1.0e6 && a.y > -20.0 && a.y < 200.0)) { a.active = false; continue; }   // coordenadas rotas (NaN o fuera del mundo): ocupaban un cupo para siempre
-        if (AnimalAI::shouldDespawn(a, w, pcx, pcz)) { a.active = false; continue; }   // fuera de los 9 chunks: se borra al instante
+        if (AnimalAI::shouldDespawn(a, w, pcx, pcz) && MobCull::farFromAnchors([&](int cx, int cz) { return AnimalAI::shouldDespawn(a, w, cx, cz); })) { a.active = false; continue; }   // fuera de los 9 chunks: se borra al instante
         // far away and calm: the AI runs every other tick (MobCull.h); the ridden pig and a hurt or dying animal keep full speed
-        if (i != s_riding && a.hs.health > 0 && a.hs.hurtTime == 0 && MobCull::skipFar(a.x, a.z, (double)px, (double)pz, i)) {
+        if (i != s_riding && !guestRides(i) && a.hs.health > 0 && a.hs.hurtTime == 0 && MobCull::skipFar(a.x, a.z, (double)px, (double)pz, i)) {
             MobCull::freeze(a);
             a.wingPrevPhase = a.wingPhase; a.wingPrevDest = a.wingDest;
             ++alive;
@@ -143,14 +146,7 @@ void AnimalManager::tick(const ChunkManager& cm, float px, float py, float pz) {
         if (a.active) ++alive;
     }
 
-    // El cerdo montado murio o desaparecio: el jugador se baja encima de donde estaba
-    if (s_riding >= 0) {
-        const Animal& r = s_animals[s_riding];
-        if (!r.active || r.hs.health <= 0) {
-            s_forcedPending = true; s_forcedX = (float)r.x; s_forcedY = (float)(r.y + r.height + 1.62); s_forcedZ = (float)r.z;
-            s_riding = -1;
-        }
-    }
+    checkRider();
 
     // Autorreparacion: si pasan 60 s sin un solo bicho, se renueva el generador aleatorio y el temporizador (lo mismo que hace entrar de nuevo al mundo)
     static int s_noneTicks = 0;
@@ -164,14 +160,18 @@ void AnimalManager::tick(const ChunkManager& cm, float px, float py, float pz) {
         int open[KIND_COUNT], n = 0, total = 0;
         for (int k = 0; k < KIND_COUNT; k++) if (countKind(k) < halfCap(MAX_PER_KIND)) { open[n++] = k; total += WEIGHT[k]; }
         double x, y, z;
-        if (n > 0 && AnimalAI::findSpawn(w, s_rng, pcx, pcz, (double)px, (double)pz, x, y, z)) {
+        float spx = px, spy = py, spz = pz;
+        MobCull::spawnCentre(spx, spy, spz);   // 1.2: around the guest every other time
+        (void)spy;
+        const int scx = AnimalAI::chunkOf(spx), scz = AnimalAI::chunkOf(spz);
+        if (n > 0 && AnimalAI::findSpawn(w, s_rng, scx, scz, (double)spx, (double)spz, x, y, z)) {
             int roll = s_rng.nextInt(total), kind = open[0];
             for (int q = 0; q < n; q++) { roll -= WEIGHT[open[q]]; if (roll < 0) { kind = open[q]; break; } }
             const double fx = x, fy = y, fz = z;
             // una manada de hasta 4 del mismo tipo (EntityLiving.getMaxSpawnedInChunk): el primero y 3 mas cerca, si caben
             for (int member = 0; member < 4; member++) {
                 if (member > 0) {
-                    if (countKind(kind) >= halfCap(MAX_PER_KIND) || !AnimalAI::packSpot(w, s_rng, (int)floor(fx), AnimalAI::cellY(fy), (int)floor(fz), (double)px, (double)pz, x, y, z)) break;
+                    if (countKind(kind) >= halfCap(MAX_PER_KIND) || !AnimalAI::packSpot(w, s_rng, (int)floor(fx), AnimalAI::cellY(fy), (int)floor(fz), (double)spx, (double)spz, x, y, z)) break;
                 }
                 int slot = -1;
                 for (int i = 0; i < MAX_ANIMALS; i++) if (!s_animals[i].active) { slot = i; break; }
@@ -276,7 +276,7 @@ bool AnimalManager::saddle(int index) {
 }
 
 bool AnimalManager::mount(int index) {
-    if (s_riding >= 0 || index < 0 || index >= MAX_ANIMALS || !s_animals[index].active) return false;
+    if (s_riding >= 0 || index < 0 || index >= MAX_ANIMALS || !s_animals[index].active || guestRides(index)) return false;
     const Animal& a = s_animals[index];
     if (a.kind != KIND_PIG || !a.saddled || a.hs.health <= 0) return false;
     s_riding = index;
@@ -284,6 +284,21 @@ bool AnimalManager::mount(int index) {
 }
 
 bool AnimalManager::isRiding() { return s_riding >= 0 && s_animals[s_riding].active; }
+
+int AnimalManager::ridingIndex() { return isRiding() ? s_riding : -1; }
+
+// El cerdo montado murio o desaparecio: el jugador se baja encima de donde estaba
+void AnimalManager::checkRider() {
+    if (s_riding < 0) return;
+    const Animal& r = s_animals[s_riding];
+    if (!r.active || r.hs.health <= 0) {
+        s_forcedPending = true; s_forcedX = (float)r.x; s_forcedY = (float)(r.y + r.height + 1.62); s_forcedZ = (float)r.z;
+        s_riding = -1;
+    }
+}
+
+void AnimalManager::setGuestRiding(int index) { setGuestRidingAt(0, index); }
+void AnimalManager::setGuestRidingAt(int k, int index) { if (k >= 0 && k < 3) s_guestRidingAt[k] = index >= 0 && index < MAX_ANIMALS ? index : -1; }
 
 bool AnimalManager::riderEye(float& x, float& y, float& z) {
     if (!isRiding()) return false;

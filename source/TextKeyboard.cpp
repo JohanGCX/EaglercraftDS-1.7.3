@@ -1,4 +1,5 @@
 #include "TextKeyboard.h"
+#include "Music.h"
 #include "TopScreenMenu.h"
 #include "BetaGui.h"
 #include "ScreenImage.h"
@@ -120,6 +121,7 @@ bool TextKeyboard::edit(const char* title, char* buf, int maxLen, bool numeric, 
 
     while (pmMainLoop()) {
         if (menuTick) TopScreenMenu::tick();   // el panorama de arriba sigue girando
+        Music::update(!menuTick);   // 1.2: the music keeps streaming while the keyboard is open (menuTick = opened from a menu)
         scanKeys();
         const u32 down = keysDown();
         if (down & KEY_B) { Sound::uiClick(); return false; }

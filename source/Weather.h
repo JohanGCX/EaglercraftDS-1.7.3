@@ -20,6 +20,14 @@ namespace Weather {
     bool rainingFlag();              // 1.1: WorldInfo.isRaining (the state the rain is moving to: on as soon as it starts)
     void setRain(bool on);           // 1.1: debug menu: rain at once (no thunder), or clear              // depuracion: tormenta con rayos al instante, o despejado si ya llovia
     void clearAfterSleep();
+    // 1.2: local multiplayer. setRemote(true) on the guest: the levels come from the host (setRemoteLevels, raw 0..1 as rawRain /
+    // rawThunder give them), bolts too (remoteBolt: drawn and felt here, no fire). The host sends what popBoltSpawn gives.
+    void setRemote(bool remote);
+    void setRemoteLevels(float rain, float thunder);
+    float rawRain();
+    float rawThunder();
+    bool popBoltSpawn(int& gx, int& gy, int& gz);
+    void remoteBolt(int gx, int gy, int gz);
     bool isRaining();                    // func_27161_C: lluvia > 0,2
     bool isThundering();                 // func_27160_B: tormenta > 0,9
     float flash(float partialTick);      // 0 a 1: destello del cielo cuando cae un rayo

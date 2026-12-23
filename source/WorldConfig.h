@@ -43,9 +43,19 @@ namespace WorldConfig {
     // 2 = (1.1) the generator-1 terrain, caves, ores and lakes computed in integers / fixed point (no software float; ~3x faster to generate).
     // Changing what a generator version produces would leave seams between saved and newly generated chunks: add a new version instead.
     constexpr int CURRENT_TERRAIN_GEN = 2;
+    // 1.2: world types beside the versions above (chosen in Debug Options -> Terrain Gen, kept per world in meta.dat like the versions).
+    // 3 = Instant: gentle 2-octave value-noise hills (sea level + 3, +-6), single-block ores, a few small oaks and plants that stay
+    // inside their chunk, plains; no caves, lakes or mountains, and a chunk generates in one go. 4 = Superflat: bedrock, 2 dirt and grass
+    // (4 layers), plains everywhere, no caves, structures or plants.
+    constexpr int TERRAIN_INSTANT = 3, TERRAIN_SUPERFLAT = 4;
     inline int& terrainGenRef() { static int g = 0; return g; }
     inline int terrainGen()     { return terrainGenRef(); }
     inline void setTerrainGen(int g) { terrainGenRef() = g; }
+    inline bool superflat()     { return terrainGenRef() == TERRAIN_SUPERFLAT; }
+    inline bool instantGen()    { return terrainGenRef() == TERRAIN_INSTANT; }
+    inline bool fastWorld()     { return terrainGenRef() >= TERRAIN_INSTANT; }   // Instant or Superflat: cheap chunks, done in big steps
+    // A generator id this build can make (a world saved by a newer build with an unknown one loads as 0, as before)
+    inline bool validTerrainGen(int g) { return g >= 0 && g <= TERRAIN_SUPERFLAT; }
 
     inline void setChunkMode(int radius, int cols, int mul) {
         viewRadiusRef() = radius; genColsRef() = cols; budgetMulRef() = mul;

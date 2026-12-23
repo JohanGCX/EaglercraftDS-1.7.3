@@ -27,6 +27,8 @@ namespace Controls {
     // Teclas "de juego" para Player::handleInput: devuelve keysHeld con cruceta y A reemplazadas por lo que el perfil asigna
     // a adelante / atras / izquierda / derecha / saltar (Player sigue leyendo KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT y KEY_A)
     u32 gameHeld(u32 keysHeld);
+    // 1.2: Debug Options "L+R Jump": main.cpp sets it while L and R are held together in game (gameHeld then reports the jump)
+    void setForcedJump(bool on);
 }
 
 #endif

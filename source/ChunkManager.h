@@ -7,7 +7,8 @@ class ChunkManager {
 public:
     // Capacidad maxima (modo dsi: ventana de 7 x 7 + reserva); el tamano real de cada modo se fija en el constructor
     static const int MAX_RADIUS = WorldConfig::MAX_VIEW_RADIUS;
-    static const int CAP_CHUNKS = (2 * MAX_RADIUS + 1) * (2 * MAX_RADIUS + 1) + 3;
+    // 1.2: twice the window, for the host's second window around its guest (only allocated on a DSi host, see s_guestWindow)
+    static const int CAP_CHUNKS = 2 * (2 * MAX_RADIUS + 1) * (2 * MAX_RADIUS + 1) + 3;
     static const int POOL_SPARE = 2;
     int chunkCount() const { return maxChunks; }
     // 1.1: chunk mode change without reloading the world. The pool is allocated once for the largest mode the hardware runs (ds on a DS,
@@ -39,7 +40,8 @@ public:
 
     Chunk* getCenterChunk() const { return chunks[centerIndex]; }
     unsigned int getSeed() const { return seed; }
-    int saveModifiedChunks();   // 1.1: also finishes the queued saves of chunks already out of the window (they were lost on quit)
+    int saveModifiedChunks();
+    int saveFailures = 0;   // 1.2: chunk files that could not be written by the last saveModifiedChunks (pause menu: "Save failed")   // 1.1: also finishes the queued saves of chunks already out of the window (they were lost on quit)
     bool isBlockPresentAt(float x, float y, float z) const;
     void forceFullRecalculation() const;
     BlockType getBlockTypeAt(float x, float y, float z) const;
@@ -65,7 +67,9 @@ public:
     int getSkylightSubtract() const { return skylightSubtract; }
     void setSkylightSubtract(int v);
 
-    void seedSkyRange(int bx, int bz, int yFrom, int yTo) const;
+    // 1.2: tdx / tdz = the neighbour the light is meant to flow into: only cells next to a non-opaque cell there are seeded (most of a
+    // height step faces stone, and every seed cost six neighbour tests in the flood)
+    void seedSkyRange(int bx, int bz, int yFrom, int yTo, int tdx = 0, int tdz = 0) const;
 
     // Líquidos (agua y lava de Beta 1.7.3)
     void tickLiquids();                                       // una vez por tick del juego (20 Hz)
@@ -75,6 +79,26 @@ public:
     // Pone una fuente de líquido como el balde: setBlockAndMetadataWithNotify(corriente, nivel 0)
     void placeLiquidSource(int gx, int gy, int gz, BlockType flowingType) const;
     bool setBlockGlobal(int gx, int gy, int gz, BlockType type) const; // pone un bloque (con avisos a los vecinos) en una celda global cargada
+    // 1.2: local multiplayer (Multiplayer.cpp)
+    static bool s_noSaves;   // guest: nothing of the host's world is read from or written to this SD (set before constructing)
+    // Host on a DSi: the pool gets room for a second window (the same size as the player's) centred on the guest, so the guest can go
+    // anywhere: its chunks are loaded, simulated and saved here but not drawn (set before constructing).
+    // 1.3: how many guest windows (0..3): 1 for a 2-player host, one per guest for a multi host (those play in the ds mode, so the pool
+    // is sized for ds windows: 25 + 3 + 3 x 25 chunks, about 3.3 MB on the DSi)
+    static int s_guestWindows;
+    // Each frame on the host: guest k's position (on = it is in this dimension). False if this pool has no room for it (no guest window
+    // was asked for): then the guest must stay near the host. setGuestCenter = guest 0.
+    bool setGuestCenter(bool on, float worldX, float worldZ) { return setGuestCenterAt(0, on, worldX, worldZ); }
+    bool setGuestCenterAt(int k, bool on, float worldX, float worldZ);
+    bool guestWindowActive() const { return guestOn[0] || guestOn[1] || guestOn[2]; }
+    int guestWindowCapacity() const { return guestCap; }
+    Chunk* findChunkAnywhere(int cx, int cz) const;   // the window, or still waiting in the save queue
+    bool chunkFileMayExist(int cx, int cz) const;
+    // A cell set from the other console: false if its chunk is not loaded and complete. notify (host): the neighbours react as to any change.
+    bool applyCell(int gx, int gy, int gz, BlockType t, int meta, bool notify) const;
+    void remoteChunkApplied(Chunk* c);   // after Chunk::remoteDataApplied: the neighbours refresh their borders
+    int slotCount() const { return maxChunks; }
+    Chunk* chunkInSlot(int i) const { return slotUsed[i] && !awaitingLoad[i] ? chunks[i] : nullptr; }
     bool ignite(int gx, int gy, int gz) const; // mechero: fuego en la celda si ahí hay aire
     bool extinguishFire(int gx, int gy, int gz) const; // World.onBlockHit: apaga el fuego de esa celda
     // Teleporter: busca el portal más cercano (en los chunks cargados) o construye uno, y da dónde queda el jugador (ojos)
@@ -152,6 +176,10 @@ private:
     void stepPendingSave();
     void finishCurrentSave();        // completes the save in progress at once
     void finishSavesOf(int cx, int cz);   // before reading a chunk file: its queued or unfinished save goes first
+    // 1.2: walking back to a chunk that is still waiting in the save queue: that object (blocks, metadata, edits) goes back into slot i
+    // instead of being written and read again (the synchronous save + load gave the 50-57 ms "chunk save" spikes). False if none.
+    bool rescuePendingSave(int i);
+    bool saveKeep = false;   // 1.2: saveCur was taken back into the window: the end of its save must not release it
     // 1.1: chunk file being read in pieces (one per frame), see stepLoad
     void stepLoad();
     void cancelLoad();
@@ -166,6 +194,12 @@ private:
     // 1.1: targets of the window move in progress (nearest first), created a few per frame
     int recX[CAP_CHUNKS], recZ[CAP_CHUNKS];
     int recCount = 0, recNext = 0, recCX = 0, recCZ = 0;
+    // 1.2: the guest's window (host)
+    int guestCap = 0;                          // guest windows this pool has room for
+    bool guestOn[3] = {};
+    int guestCX[3] = {}, guestCZ[3] = {};
+    bool inGuestWindow(int cx, int cz) const;   // any of them (the same shape as the player's window)
+    int guestWindowKey(int cx, int cz) const;   // heavy-work order inside the guest windows (-1 = in none)
     // 1.1: last horizontal look direction (from drawAll): chunks in front of the camera are generated before the ones behind it
     float lastLookX = 0.0f, lastLookZ = 0.0f;
     int lastLookX8 = 0, lastLookZ8 = 0;   // the same direction in 8.8 fixed point (priorityKey runs for every chunk every iteration)

@@ -49,7 +49,7 @@ void ChestStore::remove(int gx, int gy, int gz) {
     if (d) clearEntry(*d);
 }
 
-bool ChestStore::transferWithInventory(Inventory& inv, int invSlot, ChestSlot& cs) {
+bool ChestStore::transferWithInventory(Inventory& inv, int invSlot, ChestSlot& cs, int split, bool pull) {
     if (invSlot < 0 || invSlot >= Inventory::TOTAL_SIZE) return false;
 
     const bool csEmpty = cs.count == 0;
@@ -58,18 +58,21 @@ bool ChestStore::transferWithInventory(Inventory& inv, int invSlot, ChestSlot& c
 
     // Casilla del cofre vacía: pasa la pila completa del inventario
     if (csEmpty) {
+        const int n = Inventory::splitAmount(inv.getSlotCount(invSlot), split);
         cs.type = (u8)inv.getSlotType(invSlot);
-        cs.count = (u8)inv.getSlotCount(invSlot);
+        cs.count = (u8)n;
         cs.durability = (u16)inv.getSlotDurability(invSlot);
-        inv.setSlotDirect(invSlot, BlockType::AIR, 0);
+        inv.removeFromSlot(invSlot, n);
         return true;
     }
 
     // Casilla del inventario vacía: la pila del cofre vuelve al inventario
     if (invEmpty) {
-        inv.setSlotDirect(invSlot, (BlockType)cs.type, cs.count);
+        const int n = Inventory::splitAmount(cs.count, split);
+        inv.setSlotDirect(invSlot, (BlockType)cs.type, n);
         inv.setSlotDurability(invSlot, cs.durability);
-        clearSlot(cs);
+        cs.count = (u8)(cs.count - n);
+        if (cs.count == 0) clearSlot(cs);
         return true;
     }
 
@@ -77,11 +80,25 @@ bool ChestStore::transferWithInventory(Inventory& inv, int invSlot, ChestSlot& c
     const int invCount = inv.getSlotCount(invSlot);
     const int invDurability = inv.getSlotDurability(invSlot);
 
+    // 1.2: repeated L/R tap on the slot that is being filled from this chest slot: keep pulling from the chest
+    if (pull && split && invType == (BlockType)cs.type && maxStackFor(invType) > 1) {
+        const int room = maxStackFor(invType) - invCount;
+        if (room <= 0) return false;
+        int n = Inventory::splitAmount(cs.count, split);
+        if (n > room) n = room;
+        inv.setSlotDirect(invSlot, invType, invCount + n);
+        inv.setSlotDurability(invSlot, invDurability);
+        cs.count = (u8)(cs.count - n);
+        if (cs.count == 0) clearSlot(cs);
+        return true;
+    }
+
     // Mismo ítem que se apila (las herramientas y los baldes no): se funde hacia el cofre
     if (invType == (BlockType)cs.type && maxStackFor(invType) > 1) {
         int space = maxStackFor(invType) - cs.count;
         if (space > 0) {
-            int toMove = (invCount < space) ? invCount : space;
+            const int want = Inventory::splitAmount(invCount, split);
+            int toMove = (want < space) ? want : space;
             cs.count = (u8)(cs.count + toMove);
             inv.removeFromSlot(invSlot, toMove);
             return true;

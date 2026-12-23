@@ -38,7 +38,10 @@ namespace Furnace {
     void clearAll();
 
     // Un toque en el slot 'invSlot' del inventario con 'furnaceSlot' seleccionado.
-    bool transferWithInventory(Inventory& inv, int invSlot, FurnaceData& f, int furnaceSlot);
+    // 1.2: split = 0 whole stack, 1 one item (L held), 2 half (R held), as ChestStore::transferWithInventory
+    // pull = true (L/R tapped again on the inventory slot that just received part of the ingredient or fuel slot): the same item keeps
+    // coming out of the furnace into it instead of merging back (the result slot always moves out anyway)
+    bool transferWithInventory(Inventory& inv, int invSlot, FurnaceData& f, int furnaceSlot, int split = 0, bool pull = false);
 
     int fuelBurnTime(BlockType t); // 0 si no es combustible
     bool smeltResult(BlockType in, BlockType& out, int& outCount);

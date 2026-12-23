@@ -129,6 +129,15 @@ int PerlinNoise::noise2DQ12(int xq, int zq) {
                       lerpQ12(u, gradQ12(p[AB], x, y - 4096), gradQ12(p[BB], x - 4096, y - 4096)));
 }
 
+int PerlinNoise::retroOctaveQ12(int gx, int gz) {
+    // 0.2f = 13421773 / 2^26 exactly; octave i samples at x / 2^i with amplitude 2^i (octaveNoise2D), so the Q12 input is the product
+    // shifted by 14 + i
+    const long long px = (long long)gx * 13421773LL, pz = (long long)gz * 13421773LL;
+    int total = 0;
+    for (int i = 0; i < OCTAVE_COUNT; i++) total += noise2DQ12((int)(px >> (14 + i)), (int)(pz >> (14 + i))) << i;
+    return total;
+}
+
 int PerlinNoise::terrainReliefQ12(int gx, int gz) {
     // octave i samples (g / 80) * 2^i (g * 0.2 noise scale * 0.0625 base frequency); 2^32 / 80 in a 64-bit product gives that in Q32
     static const int AMP[OCTAVE_COUNT] = { 5843, 3506, 2104, 1262, 757, 454 };   // 0.6^i * 3.4 / 2.38336, Q12

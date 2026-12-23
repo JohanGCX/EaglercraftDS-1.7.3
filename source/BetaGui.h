@@ -40,7 +40,13 @@ namespace BetaGui {
     int stringWidth(const char* s);
     void drawString(u16* fb, const char* s, int x, int y, u32 rgb, int scale = 1);            // with shadow (Gui.drawString)
     void drawCenteredString(u16* fb, const char* s, int cx, int y, u32 rgb, int scale = 1);   // Gui.drawCenteredString
+    // 1.2: RenderItem.renderItemOverlayIntoGUI's stack size: white with shadow, bottom-right of the slot, nothing for 1 (inventory,
+    // hotbar, crafting, furnace, chests)
+    void drawItemCount(u16* fb, int slotX, int slotY, int size, int count);
     void drawStringNoShadow(u16* fb, const char* s, int x, int y, u32 rgb, int scale = 1);
+    // 1.2: GuiContainer's item tooltip, centred on cx with its text at row y: a 0xC0000000 box 3 px beyond the text on every side
+    // (x - 3 .. x + w + 3, y - 3 .. y + 11), then the white text with shadow. Nothing for "". The box rows are [y - 3, y + 11).
+    void drawTooltip(u16* fb, const char* s, int cx, int y);
     void drawTextField(u16* fb, const Button& b, bool focused);
     void drawSlider(u16* fb, const Button& b, bool hovered);    // GuiSlider: the dark button, the 8-pixel knob, the label
     int sliderValueAt(const Button& b, int touchX);              // GuiSlider.mousePressed: (x - (xPos + 4)) / (width - 8), as a step   // GuiTextField.drawTextBox ("_" after the text when focused)

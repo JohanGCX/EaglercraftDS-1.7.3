@@ -4,6 +4,7 @@
 #include "BlockType.h"
 
 class ChunkManager;
+struct Sheep;
 
 // Las ovejas del juego: como mucho 2, aparecen en el chunk del jugador o en uno de los 8 de alrededor, y se borran al instante si su chunk queda
 // fuera de esos 9. La lógica está en SheepAI.h; aquí se conecta con el mundo, el dibujo y el combate.
@@ -15,12 +16,14 @@ namespace SheepManager {
     struct Drop { BlockType type; int count; float x, y, z; bool shear; };   // lo que suelta una oveja: lana al morir, o al esquilarla (shear)
 
     void clear(unsigned int seed);      // borra todas (al entrar a un mundo o cambiar de dimensión)
+    ::Sheep* sheepArray();         // 1.2: MobSync.cpp (local multiplayer: the host exports them, the guest draws puppets)
     void explosionDamage(const ChunkManager& cm, double ex, double ey, double ez, float size);   // animales y ovejas (HostileManager lo llama en cada explosion)
     void setActive(bool active);        // false en el Nether: no aparecen ovejas
     int count();
 
     // 20 Hz. (px, py, pz): los ojos del jugador.
     void tick(const ChunkManager& cm, float px, float py, float pz, bool playerAlive = true);
+    const char* profLabel();   // 1.1: the mob tick's profiler label with its breakdown (main.cpp, "t mobs" step)
     bool popDrop(Drop& out);
 
     void draw(const ChunkManager& cm, float partialTick);

@@ -6,8 +6,9 @@
 // and then inside the .nds (nitro:/music/, from nitrofiles/music/ in the repo). If neither has it nothing plays.
 // The ARM9 reads one 512-byte block at a time, decodes it to 16-bit PCM into a small ring buffer and a looping hardware channel plays the ring.
 namespace Music {
-    // Call once per main-loop iteration (any state). inGame = a world is loaded and being played.
-    // When inGame is false (or sound/music are off) the music stops and the timer for the next track restarts.
+    // Call once per main-loop iteration (any state; also from blocking loops such as the on-screen keyboard). inGame = a world is
+    // loaded and being played. 1.2: the background music plays in the menus too; leaving the world only stops a jukebox record.
+    // With sound or music off it stops and the timer for the next track restarts.
     void update(bool inGame);
 
     // Discos de la jukebox (World.playRecord de la Beta): "13" o "cat" (13.mus / cat.mus, en la SD o dentro del .nds como la musica).

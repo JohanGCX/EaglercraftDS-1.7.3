@@ -15,8 +15,10 @@ namespace {
 
 void StartupSplash::show() {
     // pantalla de abajo: sin capas, solo el color de fondo (blanco)
+#ifndef MC_EMULATOR
     videoSetModeSub(MODE_0_2D);
     setBackdropColorSub(RGB15(31, 31, 31));
+#endif   // emulator edition: the bottom screen keeps the text console, which shows the boot steps
 
     showLogo("eagteklogo", true);
     showLogo("mojanglogo", true);

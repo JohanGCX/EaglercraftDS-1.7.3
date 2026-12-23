@@ -181,6 +181,26 @@ bool Maps::playerMarker(int id, float px, float pz, int dimension, float& mx, fl
     return mx >= -64.0f && mx <= 64.0f && my >= -64.0f && my <= 64.0f;
 }
 
+static Maps::OtherPlayer s_others[Maps::MAX_OTHERS];
+static int s_otherCount = 0, s_selfSlot = 0;
+
+void Maps::setPlayers(int selfSlot, const OtherPlayer* others, int count) {
+    s_selfSlot = selfSlot & 3;
+    if (count > MAX_OTHERS) count = MAX_OTHERS;
+    if (count < 0) count = 0;
+    for (int i = 0; i < count; i++) s_others[i] = others[i];
+    s_otherCount = count;
+}
+
+int Maps::selfSlot() { return s_selfSlot; }
+int Maps::others(const OtherPlayer*& out) { out = s_others; return s_otherCount; }
+
+void Maps::slotColor(int slot, int& r, int& g, int& b) {
+    static const u8 C[4][3] = { { 255, 255, 255 }, { 64, 104, 255 }, { 255, 56, 56 }, { 56, 216, 56 } };
+    const u8* c = C[slot & 3];
+    r = c[0]; g = c[1]; b = c[2];
+}
+
 bool Maps::colorOf(u8 value, int& r, int& g, int& b) {
     const int idx = value / 4;
     if (idx <= 0 || idx >= 14) return false;

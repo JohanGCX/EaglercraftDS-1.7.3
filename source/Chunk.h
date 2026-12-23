@@ -74,6 +74,23 @@ public:
     void recalculateFullFaceCache(const class ChunkManager* manager);
 
     void beginFullFaceCacheRecalc();
+    // 1.2: a chunk taken back from the save queue (ChunkManager::rescuePendingSave): faces and initial sky light again, as after a load
+    // (its neighbours may have changed while it was out of the window)
+    void restartLighting();
+    // 1.2: local multiplayer (Multiplayer.cpp). s_editHook: called for every change (block or metadata) of a complete chunk outside world
+    // generation, with the global cell. s_quietRemote (guest): a cell set from the host does not run the block's own reactions (redstone,
+    // leaf marks, torch support): the host runs them and sends what they change.
+    static void (*s_editHook)(int gx, int gy, int gz);
+    static bool s_quietRemote;
+    static const int RAW_BLOCKS = WorldConfig::SIZE_X * WorldConfig::SIZE_Y * WorldConfig::SIZE_Z;   // the chunk file layout: blocks, then
+    static const int RAW_META = RAW_BLOCKS / 2;                                                       // the metadata (4 bits per cell)
+    u8* rawBlocks() { return (u8*)&blocks[0][0][0]; }
+    u8* rawMeta() { return liquidMeta; }
+    const u8* rawBlocks() const { return (const u8*)&blocks[0][0][0]; }
+    const u8* rawMeta() const { return liquidMeta; }
+    u32 checksum() const;              // of the blocks and the metadata (the chunk file's content)
+    void remoteDataApplied();          // the raw arrays were replaced (from the host): occupancy, faces, light again, as after a load
+    u8 netFlag = 0;                    // Multiplayer.cpp: 1 = its checksum was sent to the host
     void continueFaceCacheRecalc(const class ChunkManager* manager);
     void continueInitialSkyLight(const class ChunkManager* manager);
     bool isCacheRecalcPending() const { return cacheRecalcPending; }
@@ -128,6 +145,9 @@ public:
     static void adaptDetail(int gpuPolys, int gpuVerts, u32 frameTicks, bool intelligent);
     static void noteGpuCap();   // 1.1.2: ChunkManager::drawAll cut terrain to stay under the GPU limit this frame (adaptDetail: GPU full)
     static float detailDistance();
+    static float fogDistance();
+    static void setCullCamera(float x, float y, float z);   // 1.2: apex of the view cones (the real camera, third person included); set each frame        // 1.2: where the fog should end up (Renderer::setFogDistance): the far edge in smart / dsi far ring, else the draw distance
+    static bool drawCutThisFrame();    // 1.2: something did not fit under the GPU cap in this drawAll (nothing farther is drawn)
     static void drawStats(int& fallbackMax, int& allocFails, int& fallbackMs10);   // 1.1: spikes.txt status line (see Chunk.cpp), resets them
     static void setLodSkySubtract(int v);   // 1.1: far terrain lighting
     static void resetGenStats();     // 1.1: debug screen, structure generation split (printStructLine)
@@ -219,6 +239,7 @@ private:
     void freeLodList();
     bool displayListDirtyDuringRebuild = false;
     bool displayListEverBuilt = false;
+    s16 lodTopMin = 0, lodTopMax = 0;   // 1.2: range of the column tops of the LOD list (its view test)
     u32 createdTicks = 0;   // 1.1: Prof::now() when the object was created (generation statistics)
 public:
     // 1.1: cave culling (the idea of Minecraft's chunk visibility graph). The chunk is split in 8 sections of 16 layers; for each section
@@ -253,6 +274,9 @@ private:
     int genXi, genZi;
     bool generationComplete;
 
+    void generateInstantColumn(int xi, int zi);   // 1.2: Instant generator
+    void generateInstantFeatures(const ChunkManager* manager);
+    void carveInstantCaves(int xi, int zi, int gx, int gz, int h);
     void generateColumn(int xi, int zi);
     bool isSolidGrid(int xi, int yi, int zi) const;
 
@@ -322,6 +346,8 @@ private:
     void reorientLegacyTorch(int xi, int yi, int zi, const class ChunkManager* manager);
 
     // Líquidos (BlockFluid, RenderBlocks.renderBlockFluids)
+    void noteEdit(int xi, int yi, int zi) { if (s_editHook) noteEditSlow(xi, yi, zi); }
+    void noteEditSlow(int xi, int yi, int zi);
     static constexpr int LIQUID_META_BYTES = WorldConfig::SIZE_X * WorldConfig::SIZE_Y * WorldConfig::SIZE_Z / 2;
     u8 liquidMeta[LIQUID_META_BYTES] = {};
     int liquidMetaGet(int xi, int yi, int zi) const {

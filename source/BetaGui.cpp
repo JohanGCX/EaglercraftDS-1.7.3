@@ -198,6 +198,25 @@ int BetaGui::stringWidth(const char* s) {
     return w;
 }
 
+void BetaGui::drawTooltip(u16* fb, const char* s, int cx, int y) {
+    if (!s || !s[0]) return;
+    const int w = stringWidth(s);
+    const int x = cx - w / 2;
+    int x0 = x - 3, x1 = x + w + 3, y0 = y - 3, y1 = y + 11;
+    if (x0 < 0) x0 = 0;
+    if (x1 > W) x1 = W;
+    if (y0 < 0) y0 = 0;
+    if (y1 > H) y1 = H;
+    for (int py = y0; py < y1; py++) {   // black at alpha 0xC0 over the picture: each channel keeps a quarter
+        u16* row = fb + py * 256;
+        for (int px = x0; px < x1; px++) {
+            const u16 c = row[px];
+            row[px] = (u16)(0x8000 | ((((c >> 10) & 31) >> 2) << 10) | ((((c >> 5) & 31) >> 2) << 5) | ((c & 31) >> 2));
+        }
+    }
+    drawString(fb, s, x, y, 0xFFFFFF);
+}
+
 void BetaGui::drawStringNoShadow(u16* fb, const char* s, int x, int y, u32 rgb, int scale) {
     init();
     renderString(fb, s, x, y, rgb, scale);
@@ -207,6 +226,18 @@ void BetaGui::drawString(u16* fb, const char* s, int x, int y, u32 rgb, int scal
     init();
     renderString(fb, s, x + scale, y + scale, (rgb & 0xFCFCFC) >> 2, scale);   // FontRenderer.drawStringWithShadow: a quarter as bright, 1 unit down-right
     renderString(fb, s, x, y, rgb, scale);
+}
+
+void BetaGui::drawItemCount(u16* fb, int slotX, int slotY, int size, int count) {
+    if (count <= 1) return;
+    char b[4];
+    int n = 0;
+    if (count >= 100) b[n++] = (char)('0' + count / 100 % 10);
+    if (count >= 10) b[n++] = (char)('0' + count / 10 % 10);
+    b[n++] = (char)('0' + count % 10);
+    b[n] = 0;
+    // the original: x + 19 - 2 - width, y + 6 + 3 on a 16-pixel slot (the last column and the shadow touch its edge)
+    drawString(fb, b, slotX + size + 1 - stringWidth(b), slotY + size - 8, 0xFFFFFF);
 }
 
 void BetaGui::drawCenteredString(u16* fb, const char* s, int cx, int y, u32 rgb, int scale) {

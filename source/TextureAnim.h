@@ -10,6 +10,11 @@ namespace TextureAnim {
 
     // Llamar en cada cuadro justo DESPUÉS de swiWaitForVBlank(): el 3D no está dibujando y se puede escribir en la VRAM de texturas
     void onVBlank();
+
+    // 1.2: while the game catches up (heavy generation) the main loop skips its vblank waits and onVBlank was not called: fire and portal
+    // stood still. overdue(): more than a 20 Hz step went by (real time). catchUp(): the next frame, to call only inside the vblank.
+    bool overdue();
+    void catchUp();
 }
 
 #endif

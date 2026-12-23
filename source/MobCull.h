@@ -44,9 +44,41 @@ namespace MobCull {
     inline void nextTick() { ++tickCounter(); }
 
     // true if this mob should skip its AI on this tick
+    // 1.2: the second player of a local multiplayer game, when the host keeps a window around it (ChunkManager::setGuestCenter): mobs
+    // spawn around either player (alternating), despawn only far from both, and run at full rate near either one
+    // 1.3: one anchor per guest (up to 3, multi games); second() = the first one
+    struct Anchor { bool on; double x, y, z; };
+    const int ANCHORS = 3;
+    inline Anchor& anchorAt(int k) { static Anchor a[ANCHORS] = {}; return a[k >= 0 && k < ANCHORS ? k : 0]; }
+    inline Anchor& second() { return anchorAt(0); }
+    // The spawn centre of this attempt: the player (px, py, pz) and the anchors that are on, in turn
+    inline void spawnCentre(float& px, float& py, float& pz) {
+        static int turn = 0;
+        int on[ANCHORS], n = 0;
+        for (int k = 0; k < ANCHORS; k++) if (anchorAt(k).on) on[n++] = k;
+        turn = (turn + 1) % (n + 1);
+        if (turn == 0) return;   // the player's turn
+        const Anchor& a = anchorAt(on[turn - 1]);
+        px = (float)a.x; py = (float)a.y; pz = (float)a.z;
+    }
+    // Despawning: far (far(cx, cz) true, by chunk) from every anchor that is on (the player is tested by the caller)
+    template <class F>
+    inline bool farFromAnchors(F far) {
+        for (int k = 0; k < ANCHORS; k++) {
+            const Anchor& a = anchorAt(k);
+            if (!a.on) continue;
+            if (!far((int)floor((a.x + 4.0) / 8.0), (int)floor((a.z + 4.0) / 8.0))) return false;
+        }
+        return true;
+    }
+
     inline bool skipFar(double mx, double mz, double px, double pz, int slot) {
         const double dx = mx - px, dz = mz - pz;
         if (dx * dx + dz * dz <= FAR_DIST2) return false;
+        for (int k = 0; k < ANCHORS; k++) {
+            const Anchor& a = anchorAt(k);
+            if (a.on) { const double ax = mx - a.x, az = mz - a.z; if (ax * ax + az * az <= FAR_DIST2) return false; }
+        }
         return ((tickCounter() + (unsigned)slot) & 1u) != 0;
     }
 

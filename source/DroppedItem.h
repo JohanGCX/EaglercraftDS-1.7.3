@@ -24,6 +24,31 @@ public:
     BlockType getType() const { return type; }
     bool canBePickedUp(float playerX, float playerFeetY, float playerZ) const;
 
+    // 1.2: local multiplayer (Multiplayer.cpp). The host's items are shared: a guest forwards what it drops (getters) and draws mirrors
+    // of the host's items (mirrorSet / mirrorTick: placed where the host says, only their spin and bob are animated here)
+    float getVelX() const { return velocityX; }
+    float getVelY() const { return velocityY; }
+    float getVelZ() const { return velocityZ; }
+    int getPickupDelay() const { return pickupDelayTicks; }
+    bool pickupReady() const { return ageTicks >= pickupDelayTicks; }   // 1.2: the delay has passed (pickupDelayTicks is the delay, not what is left)
+    bool isPickingUp() const { return pickingUp; }
+    void deactivate() { active = false; }
+    void mirrorSet(BlockType t, int c, float nx, float ny, float nz, bool fresh) {
+        if (fresh || !active) { prevX = nx; prevY = ny; prevZ = nz; rotationPhase = prevRotationPhase = (float)((int)(nx * 97.0f + nz * 31.0f) & 255); bobPhase = 0.0f; }
+        else { prevX = x; prevY = y; prevZ = z; }
+        active = true; type = t; count = c; x = nx; y = ny; z = nz;
+        pickingUp = false; settling = false; pickupDelayTicks = 0; durability = -1;
+    }
+    void mirrorTick() {
+        if (!active) return;
+        prevX = x; prevY = y; prevZ = z;
+        prevRotationPhase = rotationPhase;
+        rotationPhase += ROTATION_SPEED;
+        if (rotationPhase >= 360.0f) rotationPhase -= 360.0f;
+        bobPhase += BOB_SPEED;
+        ageTicks++;
+    }
+
     void startPickupAnimation(float targetX, float targetY, float targetZ);
     bool consumePickupComplete();
 

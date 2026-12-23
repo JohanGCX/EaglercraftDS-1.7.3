@@ -29,6 +29,8 @@ public:
     void handleButtonLook(bool lookLeft, bool lookRight, bool lookUp, bool lookDown);
     bool wouldOverlapBlock(float blockWorldX, float blockWorldY, float blockWorldZ) const;
     void teleportTo(float nx, float ny, float nz);
+    // 1.2: multiplayer tether: the horizontal move of the last tick is undone (back to ox, oz; the drawing does not slide there either)
+    void pullBackXZ(float ox, float oz) { x = ox; z = oz; currentTickX = ox; currentTickZ = oz; velocityX = 0.0f; velocityZ = 0.0f; }
     void rideTo(float ex, float ey, float ez);   // va sentado en una vagoneta: sin fisica propia, main lo coloca cada tick (ojos en ex, ey, ez)
     void setDead();   // EntityPlayer.onDeath: queda caído en el suelo, sin controles
     void knockBack(float attackerX, float attackerZ);   // EntityLiving.knockBack: el empuje al recibir un golpe de alguien en (attackerX, attackerZ)

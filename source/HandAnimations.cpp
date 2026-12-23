@@ -140,6 +140,7 @@ void clickAttack(bool targeting) {
 }
 
 void applyViewBobbing(float pt) {
+    if (!Options::get().viewBobbing) return;   // 1.2: GameSettings.viewBobbing (EntityRenderer only calls setupViewBobbing when it is on)
     // EntityRenderer.setupViewBobbing
     float d3 = distanceWalked - prevDistanceWalked;
     float d4 = -(distanceWalked + d3 * pt);
@@ -552,18 +553,28 @@ void drawMapHeld(int mapId, float sw, float eq, float pitchDS, float yawDS, floa
     glEnd();
 
     // MapData.func_28169_a + MapItemRenderer: la flecha del jugador (mapicons 0) en (x/2 + 64, y/2 + 64), girada en 16 pasos (yaw de la Beta = 180 - yawDS)
-    float mx, my;
-    if (px && Maps::playerMarker(mapId, posX, posZ, dim, mx, my)) {
+    // 1.2: in a multiplayer game one arrow per player, coloured by its slot (host white, then blue, red, green); this player's last, on top
+    const Maps::OtherPlayer* others = nullptr;
+    const int otherCount = px ? Maps::others(others) : 0;
+    for (int a = 0; a <= otherCount; a++) {
+        const bool self = a == otherCount;
+        const float ax = self ? posX : others[a].x, az = self ? posZ : others[a].z, ayaw = self ? yawDS : others[a].yawDS;
+        const int slot = self ? Maps::selfSlot() : others[a].slot;
+        float mx, my;
+        if (!px || !Maps::playerMarker(mapId, ax, az, dim, mx, my)) continue;
         const int bx = (int)(mx * 2.0f + 0.5f), by = (int)(my * 2.0f + 0.5f);
         const float cx = (float)bx / 2.0f + 64.0f, cy = (float)by / 2.0f + 64.0f;
-        const int rot = (int)((180.0f - yawDS) * 16.0f / 360.0f + 0.5f) & 15;
+        const int rot = (int)((180.0f - ayaw) * 16.0f / 360.0f + 0.5f) & 15;
         const float yq = (180.0f - (float)rot * 22.5f) * (kPi / 180.0f);
         const float dx = -sinf(yq), dy = -cosf(yq);     // hacia donde mira, en pixeles del mapa (x este, y sur)
         const float qx = -dy, qy = dx;
+        int cr, cg, cb;
+        Maps::slotColor(slot, cr, cg, cb);
+        const float zo = self ? -0.012f : 0.0f;          // this player's arrow in front of the others
         glBegin(GL_TRIANGLES);
         for (int pass = 0; pass < 2; pass++) {
-            const float kk = pass == 0 ? 1.4f : 1.0f, z = pass == 0 ? -0.016f : -0.024f;
-            if (pass == 0) glColor3b(0, 0, 0); else glColor3b((u8)sc, (u8)sc, (u8)sc);
+            const float kk = pass == 0 ? 1.4f : 1.0f, z = (pass == 0 ? -0.016f : -0.024f) + zo - (float)a * 0.0005f;
+            if (pass == 0) glColor3b(0, 0, 0); else glColor3b((u8)(cr * sc / 255), (u8)(cg * sc / 255), (u8)(cb * sc / 255));
             vtx((cx + dx * 4.0f * kk) * P, (cy + dy * 4.0f * kk) * P, z);
             vtx((cx - dx * 3.0f * kk + qx * 3.0f * kk) * P, (cy - dy * 3.0f * kk + qy * 3.0f * kk) * P, z);
             vtx((cx - dx * 3.0f * kk - qx * 3.0f * kk) * P, (cy - dy * 3.0f * kk - qy * 3.0f * kk) * P, z);

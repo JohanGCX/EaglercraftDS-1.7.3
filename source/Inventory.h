@@ -33,6 +33,11 @@ public:
     // Mecánica tipo Pocket Edition: mismo tipo con espacio -> transfiere
     // de A a B hasta llenar B; si no aplica -> intercambia posiciones
     void swapOrMerge(int slotA, int slotB);
+    // 1.2: L held = move one item, R held = half the stack (rounded up, as the Beta's right click), into an empty slot or onto the
+    // same stackable item. split: 1 = one, 2 = half. Returns false when nothing moved this way (different items, armor slots,
+    // no room): the caller then does the normal swapOrMerge.
+    bool moveSome(int from, int to, int split);
+    static int splitAmount(int count, int split) { return split == 1 ? 1 : split == 2 ? (count + 1) / 2 : count; }
 
     void removeFromSlot(int slotIndex, int amount);
 

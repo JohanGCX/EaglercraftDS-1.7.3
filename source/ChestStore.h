@@ -44,7 +44,10 @@ namespace ChestStore {
     // Un toque en la casilla 'invSlot' del inventario con la casilla 'cs' del cofre seleccionada (pila completa, como el horno):
     // casilla vacía recibe la pila; inventario vacío recibe la pila del cofre; mismo ítem apilable se funde hacia el cofre;
     // si no, se intercambian.
-    bool transferWithInventory(Inventory& inv, int invSlot, ChestSlot& cs);
+    // 1.2: split = 0 whole stack, 1 one item (L held), 2 half (R held), for moves into an empty slot and merges (swaps stay whole)
+    // 1.2: pull = true (L/R tapped again on the inventory slot that just received part of this chest slot): the same stackable item keeps
+    // coming from the chest into the inventory slot (one, or half of what is left) instead of merging back into the chest
+    bool transferWithInventory(Inventory& inv, int invSlot, ChestSlot& cs, int split = 0, bool pull = false);
 
     bool saveToFile(const char* path);
     bool loadFromFile(const char* path);

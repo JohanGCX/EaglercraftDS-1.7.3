@@ -29,9 +29,16 @@ namespace {
     bool s_ready = false;
 
     // estado por tick
-    float s_body = 0.0f, s_prevBody = 0.0f;
-    float s_limbAmount = 0.0f, s_prevLimbAmount = 0.0f, s_limbSwing = 0.0f;
-    int s_ticks = 0;
+    // 1.2: one animation state per player drawn (0 = this console's player, 1 = the other player in local multiplayer), see useSlot
+    struct Anim { float body, prevBody, limbAmount, prevLimbAmount, limbSwing; int ticks; };
+    Anim s_anim[4] = {};   // 1.3: up to 3 other players (multi games)
+    Anim* s_cur = &s_anim[0];
+#define s_body (s_cur->body)
+#define s_prevBody (s_cur->prevBody)
+#define s_limbAmount (s_cur->limbAmount)
+#define s_prevLimbAmount (s_cur->prevLimbAmount)
+#define s_limbSwing (s_cur->limbSwing)
+#define s_ticks (s_cur->ticks)
 
     float wrap180(float a) {
         while (a >= 180.0f) a -= 360.0f;
@@ -225,6 +232,8 @@ void SteveModel::init() {
     s_ready = true;
 }
 
+void SteveModel::useSlot(int slot) { s_cur = &s_anim[slot >= 1 && slot <= 3 ? slot : 0]; }
+
 void SteveModel::reset(float yaw) {
     s_body = s_prevBody = yaw;
     s_limbAmount = s_prevLimbAmount = s_limbSwing = 0.0f;
@@ -258,6 +267,67 @@ void SteveModel::tick(float yaw, float movedX, float movedZ, float swingProgress
     if (diff * diff > 2500.0f) s_body += diff * 0.2f;
 
     s_ticks++;
+}
+
+// 1.2: the model itself (shared by the world drawing and drawGui): the matrix is at the feet, already turned like the body
+static void drawModelBody(int v, float gb, unsigned char lightLevel, BlockType held, const signed char* armor, bool pumpkinHead) {
+    glScalef(-1.0f, -1.0f, 1.0f);
+    glScalef(0.9375f, 0.9375f, 0.9375f);   // RenderPlayer.preRenderCallback
+    glTranslatef(0.0f, -24.0f * 0.0625f - 0.0078125f, 0.0f);
+
+    glBindTexture(0, Texture::skinTextureID);
+    glColor3b(v, (int)(v * gb), (int)(v * gb));
+    for (int i = 0; i < PART_COUNT; i++) drawPart(s_part[i]);
+
+    if (armor) {   // RenderPlayer.setArmorModel: cada pieza con las partes que le tocan
+        // 1.1: with the Beta armor textures (armor/<material>_1.png for helmet, chest and boots, _2.png for leggings), the same UVs as
+        // the skin (ModelBiped(1.0) / ModelBiped(0.5) boxes). If a texture is missing (no VRAM), that piece keeps the old flat colour.
+        for (int slot = 0; slot < 4; slot++) {
+            if (armor[slot] < 0 || armor[slot] == SteveModel::PUMPKIN_HEAD) continue;
+            const int mat = armor[slot] & 3, layer = (slot == 2) ? 1 : 0;
+            const int texId = Texture::armorTextureID[mat][layer];
+            Part* set = (slot == 2) ? s_armor05 : s_armor1;
+            if (texId) { glBindTexture(0, texId); glColor3b(v, (int)(v * gb), (int)(v * gb)); }
+            else glBindTexture(0, 0);
+            for (int i = 0; i < PART_COUNT; i++) {
+                bool show = false;
+                switch (slot) {
+                    case 0: show = (i == HEAD); break;
+                    case 1: show = (i == BODY || i == ARM_R || i == ARM_L); break;
+                    case 2: show = (i == BODY || i == LEG_R || i == LEG_L); break;
+                    default: show = (i == LEG_R || i == LEG_L); break;
+                }
+                if (!show) continue;
+                Part& a = set[i]; const Part& b = s_part[i];
+                a.rx = b.rx; a.ry = b.ry; a.rz = b.rz; a.px = b.px; a.py = b.py; a.pz = b.pz;
+                if (texId) drawPart(a);
+                else drawFlatPart(a, s_flat[layer][i], s_flatCount[layer][i], FLAT_COLORS[mat], v, gb);
+            }
+        }
+    }
+
+    if (pumpkinHead) {   // 1.1: RenderPlayer.renderSpecials: the helmet-slot block on the head (bipedHead.postRender)
+        const Part& h = s_part[HEAD];
+        glPushMatrix();
+        glTranslatef(h.px / 16.0f, h.py / 16.0f, h.pz / 16.0f);
+        if (h.rz != 0.0f) glRotatef(h.rz * RAD_TO_DEG, 0.0f, 0.0f, 1.0f);
+        if (h.ry != 0.0f) glRotatef(h.ry * RAD_TO_DEG, 0.0f, 1.0f, 0.0f);
+        if (h.rx != 0.0f) glRotatef(h.rx * RAD_TO_DEG, 1.0f, 0.0f, 0.0f);
+        HandAnimations::renderBlockOnHead(BlockType::PUMPKIN, lightLevel);
+        glPopMatrix(1);
+    }
+
+    if (held != BlockType::AIR) {   // RenderBiped.renderEquippedItems: del brazo derecho a la mano
+        const Part& a = s_part[ARM_R];
+        glPushMatrix();
+        glTranslatef(a.px / 16.0f, a.py / 16.0f, a.pz / 16.0f);
+        if (a.rz != 0.0f) glRotatef(a.rz * RAD_TO_DEG, 0.0f, 0.0f, 1.0f);
+        if (a.ry != 0.0f) glRotatef(a.ry * RAD_TO_DEG, 0.0f, 1.0f, 0.0f);
+        if (a.rx != 0.0f) glRotatef(a.rx * RAD_TO_DEG, 1.0f, 0.0f, 0.0f);
+        glTranslatef(-0.0625f, 0.4375f, 0.0625f);
+        HandAnimations::renderItemThirdPerson(held, lightLevel);
+        glPopMatrix(1);
+    }
 }
 
 void SteveModel::draw(float feetX, float feetY, float feetZ, float yaw, float pitch, float partialTick, float swingProgress,
@@ -305,62 +375,39 @@ void SteveModel::draw(float feetX, float feetY, float feetZ, float yaw, float pi
             glRotatef(f * 90.0f, 0.0f, 0.0f, 1.0f);
         }
         }
-        glScalef(-1.0f, -1.0f, 1.0f);
-        glScalef(0.9375f, 0.9375f, 0.9375f);   // RenderPlayer.preRenderCallback
-        glTranslatef(0.0f, -24.0f * 0.0625f - 0.0078125f, 0.0f);
-
-        glBindTexture(0, Texture::skinTextureID);
-        glColor3b(v, (int)(v * gb), (int)(v * gb));
-        for (int i = 0; i < PART_COUNT; i++) drawPart(s_part[i]);
-
-        if (armor) {   // RenderPlayer.setArmorModel: cada pieza con las partes que le tocan
-            // 1.1: with the Beta armor textures (armor/<material>_1.png for helmet, chest and boots, _2.png for leggings), the same UVs as
-            // the skin (ModelBiped(1.0) / ModelBiped(0.5) boxes). If a texture is missing (no VRAM), that piece keeps the old flat colour.
-            for (int slot = 0; slot < 4; slot++) {
-                if (armor[slot] < 0 || armor[slot] == PUMPKIN_HEAD) continue;
-                const int mat = armor[slot] & 3, layer = (slot == 2) ? 1 : 0;
-                const int texId = Texture::armorTextureID[mat][layer];
-                Part* set = (slot == 2) ? s_armor05 : s_armor1;
-                if (texId) { glBindTexture(0, texId); glColor3b(v, (int)(v * gb), (int)(v * gb)); }
-                else glBindTexture(0, 0);
-                for (int i = 0; i < PART_COUNT; i++) {
-                    bool show = false;
-                    switch (slot) {
-                        case 0: show = (i == HEAD); break;
-                        case 1: show = (i == BODY || i == ARM_R || i == ARM_L); break;
-                        case 2: show = (i == BODY || i == LEG_R || i == LEG_L); break;
-                        default: show = (i == LEG_R || i == LEG_L); break;
-                    }
-                    if (!show) continue;
-                    Part& a = set[i]; const Part& b = s_part[i];
-                    a.rx = b.rx; a.ry = b.ry; a.rz = b.rz; a.px = b.px; a.py = b.py; a.pz = b.pz;
-                    if (texId) drawPart(a);
-                    else drawFlatPart(a, s_flat[layer][i], s_flatCount[layer][i], FLAT_COLORS[mat], v, gb);
-                }
-            }
-        }
-
-        if (pumpkinHead) {   // 1.1: RenderPlayer.renderSpecials: the helmet-slot block on the head (bipedHead.postRender)
-            const Part& h = s_part[HEAD];
-            glPushMatrix();
-            glTranslatef(h.px / 16.0f, h.py / 16.0f, h.pz / 16.0f);
-            if (h.rz != 0.0f) glRotatef(h.rz * RAD_TO_DEG, 0.0f, 0.0f, 1.0f);
-            if (h.ry != 0.0f) glRotatef(h.ry * RAD_TO_DEG, 0.0f, 1.0f, 0.0f);
-            if (h.rx != 0.0f) glRotatef(h.rx * RAD_TO_DEG, 1.0f, 0.0f, 0.0f);
-            HandAnimations::renderBlockOnHead(BlockType::PUMPKIN, lightLevel);
-            glPopMatrix(1);
-        }
-
-        if (held != BlockType::AIR) {   // RenderBiped.renderEquippedItems: del brazo derecho a la mano
-            const Part& a = s_part[ARM_R];
-            glPushMatrix();
-            glTranslatef(a.px / 16.0f, a.py / 16.0f, a.pz / 16.0f);
-            if (a.rz != 0.0f) glRotatef(a.rz * RAD_TO_DEG, 0.0f, 0.0f, 1.0f);
-            if (a.ry != 0.0f) glRotatef(a.ry * RAD_TO_DEG, 0.0f, 1.0f, 0.0f);
-            if (a.rx != 0.0f) glRotatef(a.rx * RAD_TO_DEG, 1.0f, 0.0f, 0.0f);
-            glTranslatef(-0.0625f, 0.4375f, 0.0625f);
-            HandAnimations::renderItemThirdPerson(held, lightLevel);
-            glPopMatrix(1);
-        }
+        drawModelBody(v, gb, lightLevel, held, armor, pumpkinHead);
     glPopMatrix(1);
+}
+
+// 1.2: the player on the top screen of the inventory (MCPE 0.6.1 ArmorScreen::renderPlayer): it faces the viewer, the body and the head
+// sway from side to side (xd = 10 sin t, yaw = atan(xd / 40) * 20) and it walks on the spot (walkAnimSpeed 0.25, walkAnimPos = t * 0.25 * 20).
+// Full brightness, no fog. It sets its own orthographic projection (pixels, y up from the bottom of the screen) and restores it.
+void SteveModel::drawGui(float centerX, float feetY, float pxPerBlock, float timeS, BlockType held, const signed char* armor) {
+    if (!s_ready) return;
+    const float xd = 10.0f * sinf(timeS);
+    const float yd = 10.0f * cosf(timeS * 0.05f);
+    const float xtan = atanf(xd / 40.0f) * 20.0f;    // degrees, as in MCPE (atan in radians times 20)
+    const float ytan = atanf(yd / 40.0f) * -20.0f;
+    const float swing = timeS * 0.25f * 20.0f;
+    setAngles(swing, 0.25f, timeS * 20.0f, xtan, ytan, 0.0f, false, held != BlockType::AIR, false);   // head: yRot - yBodyRot = xtan, pitch = xRot
+
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadIdentity();
+    glOrtho(0.0f, 256.0f, 0.0f, 192.0f, 1.0f, 256.0f);
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadIdentity();
+    const bool pumpkinHead = armor && armor[0] == PUMPKIN_HEAD;
+    if (held != BlockType::AIR || pumpkinHead) HandAnimations::setupWorldItemLights();   // before any scale (the light vectors use this matrix)
+    glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE);
+    glTranslatef(centerX, 192.0f - feetY, -64.0f);   // near the front of the depth range: in front of the menu panorama too
+    glScalef(pxPerBlock, pxPerBlock, pxPerBlock);
+    glRotatef(ytan, 1.0f, 0.0f, 0.0f);
+    glRotatef(180.0f - xtan, 0.0f, 1.0f, 0.0f);   // MobRenderer: 180 - yBodyRot (the front faces the viewer)
+    drawModelBody(255, 1.0f, 15, held, armor, pumpkinHead);
+    glPopMatrix(1);
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix(1);
+    glMatrixMode(GL_MODELVIEW);
 }

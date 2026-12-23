@@ -1,14 +1,16 @@
 <div align="center">
 
+<img src="gamelogo.png" alt="Minecraft: Nintendo DS Edition" width="720">
+
 # Minecraft: Nintendo DS Edition
 ### Eaglercraft Beta 1.7.3 — Nintendo DS Port
 
-A from-scratch port of Minecraft Beta 1.7.3 to the Nintendo DS, written in C++ with devkitPro / libnds.
+A from-scratch port of Minecraft Beta 1.7.3 to the Nintendo DS, written in C++ with BlocksDS / libnds.
 
 ![Platform](https://img.shields.io/badge/platform-Nintendo%20DS%20%2F%20DSi-red)
-![Toolchain](https://img.shields.io/badge/toolchain-devkitARM%20%2B%20libnds-blue)
+![Toolchain](https://img.shields.io/badge/toolchain-BlocksDS%20%2B%20libnds-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
-![Status](https://img.shields.io/badge/version-1.1.2-brightgreen)
+![Status](https://img.shields.io/badge/version-1.2-brightgreen)
 
 </div>
 
@@ -28,10 +30,28 @@ Java code could be consulted (via the decompiled Eaglercraft sources), the logic
 and wherever the DS could not keep up, the deviation is deliberate and documented in
 [Known differences](#known-differences-from-beta-173).
 
-> **Status:** 1.1.2. The game is feature-complete for what the hardware can carry and has been tested on
-> emulators and real hardware. 1.1 brought 30 FPS, a longer view distance, world generation about three times faster and the original
-> Beta 1.7.3 menus (see [What's new in 1.1](#whats-new-in-11)); 1.1.1 and 1.1.2 add quality-of-life options (MCPE-style touch controls,
-> Keep Inventory, a Beta-style keyboard) and fixes (see [CHANGELOG.md](CHANGELOG.md)). Bug reports are very welcome.
+> **Status:** 1.2. The game is feature-complete for what the hardware can carry and has been tested on
+> emulators and real hardware. 1.2 brings **local multiplayer** (up to 4 players with a DSi as host), new world types and many
+> quality-of-life additions (see [What's new in 1.2](#whats-new-in-12)); 1.1 brought 30 FPS, a longer view distance, faster world
+> generation and the original Beta 1.7.3 menus (see [What's new in 1.1](#whats-new-in-11)). Every change is listed in
+> [CHANGELOG.md](CHANGELOG.md). Bug reports are very welcome.
+
+## What's new in 1.2
+
+- **Local multiplayer** over the DS local wireless, no router: two consoles in any combination, or **up to 4 players with a DSi as host**.
+  The host's world is shared (blocks, redstone, chests, furnaces, mobs, time and weather), the players can go anywhere, sleep and travel
+  through portals together, and only the host saves (the guests' inventories are kept in the host's world). See [Local multiplayer](#local-multiplayer)
+- **World types** on Create New World: *Standard*, *Instant* (made to generate as fast as possible, with every Beta biome), *Superflat* and
+  *Retro* (the original terrain)
+- **Portal linking** as in the Beta: coming back from the Nether takes you to the portal you used, instead of building a new one nearby
+- **Player arrows on the maps** in multiplayer: the host in white, players 2, 3 and 4 in blue, red and green
+- **Inventory**: your character in 3D on the top screen, item and recipe names, and **L** (one item) / **R** (half a stack) to split
+  stacks in the inventory, chests, dispensers and furnaces (tapping the same slot again keeps taking)
+- **Menus**: music on the title screen, held D-pad keys repeat (the chest grid wraps around), *Save game* in the pause menu shows whether
+  it worked and greys out after saving, and *Quit to title* asks before leaving an unsaved world
+- **View Bobbing** option, and fixes to lighting (sealed rooms are dark again), far terrain (no more missing chunks in `dsi` + *Max*)
+  and animated textures during world generation
+- The game is now built with **BlocksDS** (needed for the local wireless)
 
 ## What's new in 1.1
 
@@ -67,7 +87,7 @@ and wherever the DS could not keep up, the deviation is deliberate and documente
 - Mining times, tool tiers, and the full tool and weapon set (wood, stone, iron, gold, diamond)
 - Farming (hoe, seeds, wheat, bread), fishing, bows and arrows, buckets, flint and steel and fire
 - Redstone (wire, torches, repeaters, levers, buttons, pressure plates), pistons, TNT, note blocks, minecarts with rails, boats, signs, paintings
-- Beds and sleeping, maps, compass and clock, and a minimap of the surroundings on the touch screen
+- Beds and sleeping, maps, compass and clock, and a minimap of the surroundings on the touch screen (with every player's arrow in multiplayer)
 - Four difficulty levels (peaceful, easy, normal, hard) with Beta's damage and regeneration rules
 
 **Mobs**
@@ -82,6 +102,7 @@ and wherever the DS could not keep up, the deviation is deliberate and documente
 - Beta texture packs: drop the pack's `.zip` in `/mcdsefiles/texturepacks/` and pick it in *Mods and Texture Packs*
 - Custom skins (classic 64 × 32 and modern 64 × 64): drop the `.png` in `/mcdsefiles/skins/` and pick it from the main menu
 - Background music and jukebox records ("13" and "cat") built into the game
+- **Local multiplayer** for two consoles nearby, no router needed (see [Local multiplayer](#local-multiplayer))
 - Built-in profiler and debug screen for developers (off by default)
 
 ## Requirements
@@ -91,20 +112,25 @@ and wherever the DS could not keep up, the deviation is deliberate and documente
 - A Nintendo DS, DS Lite or DSi with a **flashcart**, **or** an emulator
   such as [melonDS](https://melonds.kuribo64.net/) or [no$gba](https://problemkaputt.de/gba.htm)
 - An **SD card** with a working DLDI driver. The game stores worlds and settings in `/mcdsefiles/` on the card
+- For emulators without an SD card (such as DraStic or melonDS on Android) there is an **Emulator Edition** (the same source built with
+  `MC_EMULATOR`): it plays normally but saves nothing, and *Local Multiplayer*, *Save game*, *Skins*, *Mods and Texture Packs* and the
+  *Spikes Log* are greyed out
 - Real hardware is the target. The original DS (Phat) is the baseline for performance work, and running on a DSi unlocks the `dsi` chunk mode
 
 ### To build
 
-- [devkitPro](https://devkitpro.org/wiki/Getting_Started) with **devkitARM** and **libnds**, including libfat/filesystem and `grit`.
-  On Windows this is the standard devkitPro installer's *NDS Development* option; with `dkp-pacman` you can install it with:
+- [BlocksDS](https://blocksds.skylyrac.net/) with the **Wonderful Toolchain**. After installing the Wonderful Toolchain, install BlocksDS with:
 
   ```sh
-  dkp-pacman -S nds-dev
+  wf-pacman -S blocksds-toolchain
   ```
+
+- The older devkitPro Makefile is kept as `Makefile.devkitpro` (`make -f Makefile.devkitpro` from the devkitPro shell), but local
+  multiplayer needs the BlocksDS build
 
 ## Building
 
-The project uses the standard devkitPro NDS Makefile layout.
+The project uses a BlocksDS Makefile (single level: objects go to `build/`).
 
 ```
 EaglercraftDS-1.7.3/
@@ -119,8 +145,9 @@ EaglercraftDS-1.7.3/
 └── CHANGELOG.md  What changed in each version
 ```
 
-1. Install devkitPro and make sure `DEVKITPRO` and `DEVKITARM` are set (the installer does this for you).
-2. Open the devkitPro **MSYS2** terminal (or any shell where those variables are set).
+1. Install the Wonderful Toolchain and BlocksDS (see [To build](#to-build)).
+2. Open the **Wonderful Toolchain Shell** (or any shell where `BLOCKSDS` and `WONDERFUL_TOOLCHAIN` point to them; the defaults are
+   `/opt/blocksds/core` and `/opt/wonderful`).
 3. Clone the repository and build:
 
    ```sh
@@ -134,8 +161,8 @@ EaglercraftDS-1.7.3/
 
 Notes:
 
-- Optional build defines: `-DMC_NO_ITCM` keeps the hot functions out of ITCM (use it if the link fails with an ITCM overflow) and `-DMC_NO_DSI_BOOST`
-  does not request the 133 MHz DSi clock.
+- Optional build defines, passed as `make EXTRA=...`: `-DMC_NO_ITCM` keeps the hot functions out of ITCM (use it if the link fails with an
+  ITCM overflow) and `-DMC_NO_DSI_BOOST` does not request the 133 MHz DSi clock.
 - The build converts the PNGs in `graphics/` with `grit`. For the terrain and item atlases it first runs `tools/alphakey`, which turns
   PNG transparency into the magenta key colour (`FF00FF`) that the DS needs. This keeps standard RGBA texture packs usable.
 - Main RAM is almost fully used. Rarely used code (menus, saving, redstone, …) is compiled with `-Os` on purpose. Please keep that in mind when
@@ -143,14 +170,14 @@ Notes:
 
 ### Windows, Linux and macOS
 
-devkitPro officially supports Windows, Linux and macOS, and the game source is plain C++ with libnds, so the project is not tied to one platform.
+BlocksDS and the Wonderful Toolchain support Windows, Linux and macOS, and the game source is plain C++ with libnds, so the project is not tied to one platform.
 The only helper tool is `tools/alphakey`, whose source (`tools/alphakey.c`, using the public-domain `stb_image` headers) is portable C. The Makefile picks the right one automatically:
 
-- **Windows (devkitPro MSYS2):** uses the prebuilt `tools/alphakey.exe`
+- **Windows:** uses the prebuilt `tools/alphakey.exe`
 - **Linux and macOS:** compiles `tools/alphakey.c` once with the system C compiler (`cc`, `gcc` or `clang`), the first time you run `make`. If you have no compiler, install one
   (for example `sudo apt install build-essential` on Debian/Ubuntu, or the Xcode command line tools on macOS)
 
-> Windows is the platform the project is developed on. The Linux and macOS path follows the same devkitPro toolchain, but it has had less testing.
+> Windows is the platform the project is developed on. The Linux and macOS path follows the same toolchain, but it has had less testing.
 > If you hit a problem there, please open an issue.
 
 ## Installing and running
@@ -198,10 +225,10 @@ buttons, touch a button to change it (or select it with the D-pad and press A; L
 | Screen | Options |
 |---|---|
 | Options | **Music** (slider: OFF, 25% to 200%), **Sound** (effects), **Sensitivity** (camera speed, slider), **Difficulty**, **Music Wait** (pause between tracks), **Auto Jump** |
-| Video Settings | **Chunk Mode** (`fast`, `ds`, `dsi`, see [Performance](#performance)), **Render** (*Max*: full chunks only, *Smart*: far terrain as LOD), **LOD Walls**, **Fog**, **Frame Rate** (30 or 20 FPS), **GUI Scale** (size of the hearts, armor and bubbles), **Particles** |
+| Video Settings | **Chunk Mode** (`fast`, `ds`, `dsi`, see [Performance](#performance)), **Render** (*Max*: full chunks only, *Smart*: far terrain as LOD), **LOD Walls**, **Fog**, **Frame Rate** (30 or 20 FPS), **GUI Scale** (size of the hearts, armor and bubbles), **Particles**, **View Bobbing** |
 | Controls | Control profile (**normal**: touch camera, **xyba**: button camera), reset, and the button of every action |
 | Game Settings | **Default Seed** (random or custom) and **Custom Seed** for new worlds, **Live Icons** (compass and clock animated in the inventory), **Inventory Map** (new worlds start with a map in the last hotbar slot), **Minimap** (the map around you in the touch zone; while on, the map item stays blank) |
-| Debug Options | Developer tools: debug chests, `spikes.txt` log, debug screen contents, old mob limits, old terrain generator, 60 FPS (experimental) and Pseudo-Creative |
+| Debug Options | Developer tools: debug chests, `spikes.txt` log, debug screen contents, old mob limits, 60 FPS (experimental), Pseudo-Creative, Keep Inventory and L+R Jump (experimental: L and R together jump) |
 
 The screens of Video Settings, Game Settings and Debug Options explain the selected option below the buttons.
 
@@ -221,7 +248,8 @@ The list is the Beta's: each pack with its thumbnail (`pack.png`), file name and
 
 ## Skins
 
-Copy a skin `.png` to `/mcdsefiles/skins/` and choose it with the **Skins** button of the main menu (the screen shows the skin in use from the front, next to the list). Both the classic Beta skin (64 × 32) and the modern one (64 × 64) work, as well as HD versions (they are reduced). The player model uses the classic layout, so of a modern skin only the top half is used (no hat layer or separate left arm and leg).
+Copy a skin `.png` to `/mcdsefiles/skins/` and choose it with the **Skins** button of the main menu (the top screen shows your character in 3D with the skin in use). Both the classic Beta skin (64 × 32) and the modern one (64 × 64) work, as well as HD versions (they are reduced). The player model uses the classic layout, so of a modern skin only the top half is used (no hat layer or separate left arm and leg).
+Up to 64 skins are listed, in name order. The PNG may be 8 or 16 bits per channel, but not interlaced (save it again without interlacing).
 As with texture packs, the first use converts the skin (kept in `/mcdsefiles/skinscache/`), and if the chosen skin is removed the game goes back to Steve.
 
 ## Music
@@ -230,6 +258,30 @@ The Beta music (calm, hal, nuance, piano) plays in game, with Beta's timing (a p
 The tracks are built into the `.nds` (NitroFS, from `nitrofiles/music/` in the repository), so nothing has to be copied to the SD card. A `.mus` file with the same name in `/mcdsefiles/music/` on the SD card replaces the built-in track.
 Convert `.ogg` files with `python3 tools/mkmusic.py <folder with oggs> -o <output folder>` (needs ffmpeg). The sound settings are in *Options*: the Music slider (OFF, or a volume from 25% to 200%), Sound (effects on/off) and Music Wait.
 For testing, set *Music Wait* to `Fast`: the first track starts 5 to 15 seconds after entering a world.
+
+## Local multiplayer
+
+Two consoles (DS, DS Lite or DSi, in any combination) can play the same world over the DS local wireless, with no router or internet.
+With a **DSi as host**, up to **4 players** can play: choose *Players: 2-4* next to Host Game (the other consoles can be DS or DSi).
+Everyone needs the same version of the game.
+
+1. On both consoles choose **Local Multiplayer** on the title screen and type a username (3 to 16 letters, numbers or `_`).
+2. One player chooses **Host Game** and opens one of their worlds (or creates one). That console is the *host*: the world is theirs.
+3. The other player chooses **Join Game**, waits for the host's game to appear in the list and joins it.
+
+How it works:
+- The host's console runs the world: blocks, water and lava, redstone, crops, chests, furnaces, dropped items, mobs, time and weather.
+  Everything the guest does is sent to the host, so both see the same world.
+- The players can go anywhere, apart from each other. With a DSi as host the view distance stays as usual; with a DS as host both use the
+  `fast` chunk mode (the DS has just enough memory to keep the world loaded around both players that way). If both consoles are DSi, the
+  game uses the `dsi` chunk mode. The chunk mode is chosen by the game while playing together; Render, LOD Walls and Fog stay yours.
+- **Only the host saves the world.** The guest's inventory, health, armor and position are kept in the host's world under its username:
+  join again with the same name to get them back and appear where you left.
+- The night passes only when both players sleep. Portals take both players: the first one to step in waits inside (without taking
+  damage) for the other. If one player dies in the Nether, they respawn when the other one leaves the Nether (or also dies).
+- The pause menu does not stop the game while playing together.
+- **OP**: in the host's debug menu, *Player 2: OP* lets the guest use Rain, Time, No Damage and Pseudo-Creative. Keep Inventory follows
+  the host's setting.
 
 ## Performance
 
@@ -254,15 +306,16 @@ This is a port to very limited hardware, so some things are intentionally differ
 - Chunks are 8 × 8 blocks (instead of 16 × 16) and view distance is short. Terrain, caves, lakes and structures are scaled to match
 - The Nether terrain is a simplified version of the original generator (2D noise) for performance
 - Overworld terrain is a 2D height field (normalized fBm noise) instead of Beta's 3D density field. New worlds use generator 2 (the same terrain computed in
-  integers); worlds keep the generator they were created with, and *Options → Debug Options → Old Terrain* creates new worlds with the original one (version 0)
+  integers); worlds keep the generator they were created with, and *World Type → Retro* (Create New World) creates new worlds with the original one (version 0)
 - Animals and hostile mobs are not saved with the world, to save space on the SD card. Tamed wolves are saved
+- Multiplayer is local (two consoles over the DS wireless, up to four with a DSi as host) instead of over the internet, with a host console instead of a server
 - Background music is streamed at 8 kHz mono (see [Music](#music)). Sound effects are a reduced set
 - No stars or sunrise/sunset glow in the sky. The sun and moon are shown only in `ds` and `dsi` chunk modes, at a shorter distance
 - Leaves do not block light; only water and ice do
 - The map is carried in the hotbar (as on the Legacy console editions) instead of being shown on the lower screen
 - Some textures were reduced to fit in video memory
-- The menus follow the Beta's, adapted to the 256 × 192 touch screen: smaller buttons, some rearranged, no Multiplayer (its place holds Skins) and no
-  "Open texture pack folder". The world list does not show the size of each world (adding up its files on the SD card would take too long)
+- The menus follow the Beta's, adapted to the 256 × 192 touch screen: smaller buttons, some rearranged, *Local Multiplayer* instead of
+  Multiplayer, and no "Open texture pack folder". The world list does not show the size of each world (adding up its files on the SD card would take too long)
 
 ## Roadmap
 
@@ -294,7 +347,8 @@ This project would not exist without:
 - **The community and fans**, who proposed ideas, reported bugs and gave feedback during development through itch.io and YouTube
 - **[Mojang Studios](https://www.minecraft.net)**, creators and owners of Minecraft, including its game design, textures, sounds
   and music. Everything this port reproduces comes from their work
-- The **[devkitPro](https://devkitpro.org)** team, **libnds**, **libfat** and **grit**, which make homebrew development on the DS possible
+- **[BlocksDS](https://blocksds.skylyrac.net/)**, the **Wonderful Toolchain**, **libnds**, **DSWiFi** and **grit**, and the **[devkitPro](https://devkitpro.org)**
+  team (the toolchain used up to 1.1.2), which make homebrew development on the DS possible
 
 ## License
 

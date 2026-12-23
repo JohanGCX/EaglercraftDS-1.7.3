@@ -2,6 +2,12 @@
 #include <time.h>
 #include <stdio.h>
 #include <fat.h>
+#include <errno.h>
+#include <dirent.h>
+#include <unistd.h>
+#ifdef __BLOCKSDS__
+#include <nds/arm9/dldi.h>
+#endif
 #include <filesystem.h>
 #include <math.h>
 #include "ScreenImage.h"
@@ -31,6 +37,7 @@
 #include "DebugMenu.h"
 #include "InfoOverlay.h"
 #include "Weather.h"
+#include "PortalLinks.h"
 #include "Spawners.h"
 #include "Sky.h"
 #include "StartupSplash.h"
@@ -74,6 +81,8 @@
 #include "HotbarIcons.h"
 #include "FallingBlocks.h"
 #include "SteveModel.h"
+#include "InventoryTop.h"
+#include "ChatLog.h"
 #include "Inventory.h"
 #include "LoadingScreen.h"
 #include "InventoryScreen.h"
@@ -81,6 +90,12 @@
 #include "Recipes.h"
 #include "PendingDrops.h"
 #include "WorldSelectMenu.h"
+#include "LocalMultiplayerMenu.h"
+#include "JoinMenu.h"
+#include "Net.h"
+#include "Multiplayer.h"
+#include "NameTag.h"
+#include "MobSync.h"
 #include "NewWorldMenu.h"
 #include "Profiler.h"
 #include "HandAnimations.h"
@@ -102,7 +117,9 @@ enum GameState {
     STATE_LOADING,
     STATE_PLAYING,
     STATE_OPTIONS,
-    STATE_TEXTUREPACKS
+    STATE_TEXTUREPACKS,
+    STATE_MULTIPLAYER,   // 1.2: Local Multiplayer screen (username, Host Game, Join Game)
+    STATE_JOIN           // 1.2: Join Game list
 };
 
 // 1.1: 0 = nothing pending, 1 = loading just ended (the loading screen is still shown), 2 = first frame flushed, switch to 3D at the vblank
@@ -441,6 +458,14 @@ static float computeCelestialAngle(u32 frames) {
 }
 
 // brillo del cielo 0..1 (el cos(angulo)*2+0.5 recortado de World.calculateSkylightSubtracted y WorldProvider.func_4096_a)
+// 1.2: the item named on the inventory's top screen: the slot picked to move, otherwise the item in hand
+static BlockType invTopLabel(const Inventory& inv, int picked, int held) {
+    const int s = picked >= 0 ? picked : held;
+    return (s >= 0 && !inv.isSlotEmpty(s)) ? inv.getSlotType(s) : BlockType::AIR;
+}
+static u32 s_invModelFrames = 0;
+static int s_chatPrime = 0;   // 1.2: playing iterations since the world started (the chat skips the names already there at first)   // 1.2: 60 Hz count that drives the inventory player's sway (MCPE getTimeS)
+
 static float computeSkyBrightness(u32 frames) {
     float f = cosf(computeCelestialAngle(frames) * 3.14159265f * 2.0f) * 2.0f + 0.5f;
     if (f < 0.0f) f = 0.0f;
@@ -459,7 +484,31 @@ static int computeSkylightSubtract(u32 frames) {
     return v;
 }
 
+// 1.2: NitroFS with BlocksDS. nitroFSInit(NULL) opens the .nds named by argv[0]. TWiLight Menu++ in DS mode (nds-bootstrap) passes
+// a path on the DSi SD ("sd:/...") while only the DLDI drive ("fat:/", the same card through nds-bootstrap) is mounted in DS mode,
+// so the same path is tried on the other drive too. s_nitroPath keeps the argv[0] seen, for the error screen.
+static char s_nitroPath[96] = "(none)";
+__attribute__((unused)) static bool openNitroFS() {
+    const bool haveArgv = __system_argv->argvMagic == ARGV_MAGIC && __system_argv->argc >= 1 && __system_argv->argv && __system_argv->argv[0];
+    if (haveArgv) snprintf(s_nitroPath, sizeof(s_nitroPath), "%s", __system_argv->argv[0]);
+    if (nitroFSInit(nullptr)) return true;
+    if (!haveArgv) return false;
+    const char* a = __system_argv->argv[0];
+    char alt[300];
+    if (strncmp(a, "sd:", 3) == 0) { snprintf(alt, sizeof(alt), "fat:%s", a + 3); if (nitroFSInit(alt)) return true; }
+    else if (strncmp(a, "fat:", 4) == 0) { snprintf(alt, sizeof(alt), "sd:%s", a + 4); if (nitroFSInit(alt)) return true; }
+    else if (a[0] == '/') {
+        snprintf(alt, sizeof(alt), "fat:%s", a); if (nitroFSInit(alt)) return true;
+        snprintf(alt, sizeof(alt), "sd:%s", a);  if (nitroFSInit(alt)) return true;
+    }
+    return false;
+}
+
 int main(void) {
+    // 1.2: boot marker (diagnosis of the DSi-mode white screens): both screens turn dark blue as soon as main() runs. If they stay white,
+    // the program never got here (the loader, or the ARM7 core, stopped first). The console and the splash cover it right after.
+    videoSetMode(MODE_0_2D); videoSetModeSub(MODE_0_2D);
+    BG_PALETTE[0] = RGB15(0, 0, 12); BG_PALETTE_SUB[0] = RGB15(0, 0, 12);
     // DSi mode: ask for the 133 MHz ARM9 clock (SCFG_CLK bit 0). If the launcher already left it on this changes nothing; on a regular DS it is skipped.
     // All frame budgets are measured with the bus timers (33.5 MHz), which do not change, so the same budget simply does more work.
 #ifndef MC_NO_DSI_BOOST
@@ -472,13 +521,93 @@ int main(void) {
     renderer.setupProjection();
 
     // 1.1: libfat and NitroFS start before the logos, because every full-screen image (logos, menus, inventories) now lives in NitroFS
-    const bool fatReady = fatInitDefault();
+#ifdef MC_EMULATOR
+    // Emulator edition: emulators such as DraStic or melonDS for Android have no SD card, and libfat there fails or never returns.
+    // libfat is not started. With no loader path (emulators boot the .nds directly), NitroFS reads the .nds through direct card reads,
+    // which every emulator supports. Paths like /mcdsefiles/... then point inside NitroFS, where they do not exist: every save and every
+    // option file simply fails, and the game runs with defaults.
+    const bool fatReady = false;
+    const int fatErr = 0;
+    iprintf("\x1b[2J Emulator edition (no saves)\n\n boot: NitroFS...\n");
     const bool nitroReady = nitroFSInit(nullptr);
+    iprintf(nitroReady ? " boot: NitroFS OK\n" : " boot: NitroFS FAILED\n");
+#else
+    // 1.2: where the DLDI driver (the SD card in DS mode) runs. Holding L while booting forces the ARM9 (as devkitPro's libfat), R the ARM7.
+#ifdef __BLOCKSDS__
+    scanKeys();
+    {
+        const u32 k = keysHeld();
+        if (k & KEY_L) dldiSetMode(DLDI_MODE_ARM9);
+        else if (k & KEY_R) dldiSetMode(DLDI_MODE_ARM7);
+        else if (!isDSiMode() && io_dldi_data && !(io_dldi_data->ioInterface.features & FEATURE_ARM7_CAPABLE)) {
+            // 1.2: the driver nds-bootstrap gives in DS mode (TWiLight Menu++ on a DSi) only starts on the ARM7, although its header does not
+            // say so (tested: R works, ARM9 fails). Flashcart drivers start on the ARM9 as always. So: try the ARM9, use the ARM7 if it fails.
+            if (io_dldi_data->ioInterface.features & FEATURE_SLOT_NDS) sysSetCardOwner(BUS_OWNER_ARM9);
+            if (io_dldi_data->ioInterface.features & FEATURE_SLOT_GBA) sysSetCartOwner(BUS_OWNER_ARM9);
+            const bool ok9 = io_dldi_data->ioInterface.startup() && io_dldi_data->ioInterface.isInserted();
+            dldiSetMode(ok9 ? DLDI_MODE_ARM9 : DLDI_MODE_ARM7);
+        }
+    }
+#endif
+    // 1.2: a bigger FAT sector cache. fatInitDefault() of BlocksDS only uses the free part of the DLDI area (~12-16 KB); devkitPro's libfat
+    // had 64 KB, and with 16 KB every chunk file, NitroFS image and music block read the FAT and the folders from the card again (menus
+    // taking seconds, stutter while chunks load). DSi mode has 16 MB: 256 KB. DS mode: 40 KB (RAM is short there). Pages of 4 KB.
+    const bool fatReady = fatInit(isDSiMode() ? 64 : 10, true);
+    const int fatErr = errno;
+    char fatCwd[128] = "";
+    if (fatReady && !getcwd(fatCwd, sizeof(fatCwd))) fatCwd[0] = 0;
+    const bool nitroReady = openNitroFS();
+    // 1.2: BlocksDS' nitroFSInit makes nitro:/ the current directory. Every save path is absolute without a drive (/mcdsefiles/...), so
+    // after it they all pointed inside the .nds: no worlds, no options, nothing written. Back to the SD card's directory set by fatInit.
+    if (fatReady && (!fatCwd[0] || chdir(fatCwd) != 0) && chdir("fat:/") != 0) chdir("sd:/");
+#endif
     if (!nitroReady) {
         // Without NitroFS the menus would be blank: say why and how to fix it (the game keeps going, the touch buttons still work)
         consoleDemoInit();
-        iprintf("\x1b[2J\n NitroFS could not be opened.\n\n The menus and inventories are\n stored inside the .nds file.\n\n Start the game from a loader\n that passes the .nds path\n (TWiLight Menu++, nds-bootstrap,\n a recent flashcart kernel).\n\n Press any button to continue.");
+        iprintf("\x1b[2J\n NitroFS could not be opened.\n\n The menus and inventories are\n stored inside the .nds file.\n\n Start the game from a loader\n that passes the .nds path\n (TWiLight Menu++, nds-bootstrap,\n a recent flashcart kernel).\n");
+        iprintf("\n %s mode, FAT %s (err %d)\n argv[0]: %.60s\n", isDSiMode() ? "DSi" : "DS", fatReady ? "ok" : "failed", fatErr, s_nitroPath);   // 1.2
+#ifdef __BLOCKSDS__
+        if (!isDSiMode() && io_dldi_data)
+            iprintf(" DLDI: %.26s\n feat %lx, on ARM%d\n", io_dldi_data->friendlyName, (unsigned long)io_dldi_data->ioInterface.features,
+                    dldiGetMode() == DLDI_MODE_ARM7 ? 7 : 9);
+#endif
+        iprintf("\n Press any button to continue.");
         do { swiWaitForVBlank(); scanKeys(); } while (!keysDown());
+    }
+
+    // 1.2: storage check, held SELECT while booting: what the game sees of the SD card (the worlds and the options are in /mcdsefiles)
+    scanKeys();
+    if (keysHeld() & KEY_SELECT) {
+        consoleDemoInit();
+        char cwd[80] = "?";
+        if (!getcwd(cwd, sizeof(cwd))) snprintf(cwd, sizeof(cwd), "(getcwd failed)");
+        iprintf("\x1b[2J Storage check (SELECT at boot)\n\n %s mode, FAT %s (err %d)\n NitroFS %s\n cwd: %.50s\n argv0: %.50s\n\n",
+                isDSiMode() ? "DSi" : "DS", fatReady ? "ok" : "FAILED", fatErr, nitroReady ? "ok" : "FAILED", cwd, s_nitroPath);
+        static const char* const DIRS[] = { "/mcdsefiles", "/mcdsefiles/worlds", "sd:/mcdsefiles", "fat:/mcdsefiles", "/" };
+        for (const char* path : DIRS) {
+            DIR* d = opendir(path);
+            int n = 0;
+            if (d) { while (readdir(d)) n++; closedir(d); }
+            iprintf(" %-19s %s", path, d ? "" : "missing\n");
+            if (d) iprintf("%d entries\n", n);
+        }
+        {
+            DIR* d = opendir("/mcdsefiles/worlds");
+            if (d) {
+                iprintf(" worlds:");
+                int shown = 0;
+                while (struct dirent* e = readdir(d)) { if (shown < 6) iprintf(" %.12s", e->d_name); shown++; }
+                closedir(d);
+                iprintf("\n");
+            }
+        }
+        errno = 0;
+        FILE* tf = fopen("/mcdsefiles/sdtest.txt", "wb");
+        const bool wrote = tf && fwrite("ok\n", 1, 3, tf) == 3;
+        const int werr = errno;
+        if (tf) fclose(tf);
+        iprintf("\n write /mcdsefiles/sdtest.txt:\n %s (err %d)\n\n Press A to continue.", wrote ? "ok" : "FAILED", werr);
+        do { swiWaitForVBlank(); scanKeys(); } while (!(keysDown() & KEY_A));
     }
 
     StartupSplash::show();   // logos de Eagtek y Mojang (1 s cada uno) al arrancar, antes de cargar nada
@@ -502,9 +631,14 @@ int main(void) {
     int trampleNextStep = 1;
     bool tramplePrevValid = false;
     bool deathHandled = false;     // la muerte ya se procesó (el inventario se suelta una sola vez)
+    // 1.2 phase 6 (local multiplayer, Nether): waiting in a portal for the other player; dead in the Nether waiting to respawn; the next
+    // portal arrival goes where the host is (the guest following it) instead of looking for a portal
+    bool mpPortalReady = false, mpRespawnWait = false, mpFollowHost = false;
     bool respawnPending = false;
     bool hotRespawn = false;   // 1.1: respawn on the surface without reloading the world: the chunk window just moves to the spawn point   // al terminar de cargar, el jugador aparece en el punto de aparición del mundo
     float arrivalX = 0.0f, arrivalZ = 0.0f;
+    bool portalLinkUsed = false;   // 1.2: the arrival point was moved to a remembered portal (PortalLinks)
+    float portalLinkX = 0.0f, portalLinkZ = 0.0f;
 
     // Dormir (EntityPlayer.sleeping / sleepTimer / bedChunkCoordinates / playerSpawnCoordinate). Las celdas son globales (gx, gy, gz) de la mitad de la cama con el bit 8
     bool sleeping = false;
@@ -529,6 +663,7 @@ int main(void) {
     int pauseView = 0;            // 0 = cerrado, 1 = menu de pausa, 2 = opciones (consola)
     bool saveRequested = false;   // boton Save game del menu de pausa
     bool quitRequested = false;   // boton Quit to title del menu de pausa
+    bool pauseSaved = false;      // 1.2: the world was saved from this visit to the pause menu (no "Quit without saving?"; Save greyed)
 
     Chunk* miningChunk = nullptr;
     int miningXi = -1, miningYi = -1, miningZi = -1;
@@ -558,21 +693,38 @@ int main(void) {
     bool selectedSlotChangedByTouch = false;
 
     if (!fatReady) {
+#ifndef MC_EMULATOR
         iprintf("ERROR: libfat init failed\n");
+#endif
     } else {
         iprintf("libfat initialized\n");
     }
     // NitroFS (started before the logos): files packed inside the .nds (nitrofiles/: music and, since 1.1, the 2D screens)
     if (!nitroReady) iprintf("NitroFS not available\n");
+#ifdef MC_EMULATOR
+    iprintf(" boot: profiler\n");
+#endif
     Prof::init();
     WorldSave::ensureDirectoryStructure();
+#ifdef MC_EMULATOR
+    iprintf(" boot: folders\n");
+#endif
+#ifdef MC_EMULATOR
+    iprintf(" boot: options\n");
+#endif
     Options::load();
+#ifdef MC_EMULATOR
+    iprintf(" boot: sound\n");
+#endif
     Sound::init();   // los menus tambien suenan
     Controls::load();   // perfiles de controles (controlsprofile.dat)
     autoJumpEnabled = Options::get().autoJump;
     controlMode = Options::get().controlMode;
     WorldSave::recoverInterruptedSession();
 
+#ifdef MC_EMULATOR
+    iprintf(" boot: textures\n");
+#endif
     if (Texture::loadItemsAtlas()) {
         iprintf("Items loaded OK\n");
     } else {
@@ -599,9 +751,19 @@ int main(void) {
     TextureAnim::init(); // fuego y portal animados (el atlas del terreno ya está cargado)
     AnimItems::init();   // brujula y reloj animados (el atlas de items ya esta cargado)
     Texture::initArmorData();   // 1.1: armor textures from NitroFS into RAM, before the texture pack may replace them
+#ifdef MC_EMULATOR
+    iprintf(" boot: texture pack\n");
+#endif
+#ifndef MC_EMULATOR   // emulator edition: no SD card, so no texture packs or skins (and no cache to write)
     TexturePack::boot();   // el texture pack elegido (terrain e items); si ya no esta o fallo, vuelve a Default
+#endif
 
+#ifdef MC_EMULATOR
+    iprintf(" boot: skin\n");
+#endif
+#ifndef MC_EMULATOR   // emulator edition: no SD card, so no texture packs or skins (and no cache to write)
     Skins::boot();   // la skin elegida se escribe sobre char.png antes de subirla; si ya no esta o fallo, vuelve a Default
+#endif
     if (Texture::loadSkinAtlas()) {
         iprintf("Skin loaded OK\n");
     } else {
@@ -635,11 +797,18 @@ int main(void) {
         iprintf("ERROR loading hostiles\n");
     }
 
+#ifdef MC_EMULATOR
+    iprintf(" boot: menus\n");
+#endif
     StartupSplash::finish();   // todo cargado: la pantalla de abajo vuelve a la normalidad y el menu toma las dos pantallas
     SubScreenMenu::init(WorldSave::worldSlotExists(1));
     TopScreenMenu::initFromSplash();   // 1.1: Mojang logo -> panorama directly
 
     GameState state = STATE_MENU;
+    bool mpHostMode = false;   // 1.2: the world selector was opened from Local Multiplayer -> Host Game
+    Mp::WorldInfo guestInfo = {};   // 1.2: guest of a local multiplayer game: the host's world (startWorld takes it while Mp::isGuest())
+    bool guestStart = false;        // 1.2: the guest appears next to the host when the loading ends
+    const char* mpLeaveMsg = nullptr;   // 1.2: the guest leaves the world because of this (back to Join Game with the message)
 
     ChunkManager* chunkManager = nullptr;
     Player* player = nullptr;
@@ -664,13 +833,51 @@ int main(void) {
     bool paceInit = false;           // false: the next in-game iteration starts the clock again (world start, reload, dimension change)
     int elapsedFrames = 0;
 
+    // 1.2: this console for the multiplayer session (Mp::update), every iteration while a world is open
+    auto mpUpdate = [&](bool loading) {
+        if (!Mp::active() || !chunkManager || !player) return Mp::EV_NONE;
+        Mp::Local me;
+        me.cm = chunkManager;
+        me.x = player->x; me.y = player->y; me.z = player->z; me.yaw = player->yaw; me.pitch = player->pitch;
+        me.sneaking = player->isSneaking();
+        me.dimension = currentDimension;
+        me.time = gameTimeTicks;
+        me.seed = chunkManager->getSeed();
+        me.terrainGen = WorldConfig::terrainGen();
+        me.spawnX = worldSpawnX; me.spawnZ = worldSpawnZ; me.spawnSet = worldSpawnSet;
+        me.loading = loading;
+        // phase 4: what the other console draws of this player
+        me.held = (inventory && !inventory->isSlotEmpty(selectedSlot)) ? (u8)inventory->getSlotType(selectedSlot) : 0;
+        me.swing = HandAnimations::getSwingProgress(1.0f);
+        for (int a = 0; a < 4; a++) {
+            const int as = Inventory::ARMOR_BASE + a;
+            me.armor[a] = (inventory && !inventory->isSlotEmpty(as) && isArmor(inventory->getSlotType(as))) ? (signed char)armorMaterial(inventory->getSlotType(as)) : (signed char)-1;
+        }
+        if (inventory && !inventory->isSlotEmpty(Inventory::ARMOR_BASE) && inventory->getSlotType(Inventory::ARMOR_BASE) == BlockType::PUMPKIN) me.armor[0] = SteveModel::PUMPKIN_HEAD;
+        me.hurt = healthState.hurtTime > 0;
+        me.dead = healthState.dead;
+        me.asleep = sleeping && sleepTimer >= Sleeping::FULL_ASLEEP;
+        me.portalReady = mpPortalReady;
+        me.respawnWait = mpRespawnWait;
+        me.sleepDir = sleeping ? bedDir : -1;
+        me.riding = MinecartManager::isRiding() || BoatManager::isRiding() || AnimalManager::isRiding();
+        me.inv = inventory;
+        me.health = healthState.health;
+        Mp::setDroppedItems(droppedItems, MAX_DROPPED_ITEMS);   // phase 5: the world's items (host: shared; guest: forwarded to the host)
+        return Mp::update(me);
+    };
+
     auto startWorld = [&](bool loadExisting, int worldNum, const char* newName, bool useCustomSeed, unsigned int customSeed) {
         state = STATE_LOADING;
         TopScreenMenu::suspend();
         LoadingScreen::show(loadExisting ? "Loading level" : "Generating level");   // Minecraft.startWorld -> changeWorld2
         hotRespawn = false; respawnPending = false; arrivalPending = false;   // 1.1: nothing left from the last world
+        ChatLog::clear(); s_chatPrime = 0;   // 1.2: the multiplayer chat starts empty
 
-        if (loadExisting) {
+        const bool guest = Mp::isGuest();   // 1.2: the host's world: nothing of it is read from or written to this SD
+        if (guest) {
+            WorldSave::beginSessionGuest();
+        } else if (loadExisting) {
             WorldSave::beginSessionLoad(worldNum);
         } else {
             WorldSave::beginSessionNew();
@@ -681,15 +888,17 @@ int main(void) {
         WorldSave::getBaseFilePath("meta.dat", metaPath);
 
         static WorldMetadata loadedMeta;
-        hasSavedWorld = loadExisting && WorldSave::loadMetadata(loadedMeta, metaPath);
+        hasSavedWorld = !guest && loadExisting && WorldSave::loadMetadata(loadedMeta, metaPath);
 
         // Terrain generator: a new world uses the current one (or the original one with debug options -> oldterraingenerator); a saved world keeps
         // the one it was made with (meta.dat written before this field existed reads it as 0 = original generator), so old worlds do not get seams
         // between saved and newly generated chunks.
         {
-            const int newWorldGen = Options::get().oldTerrainGenerator ? 0 : WorldConfig::CURRENT_TERRAIN_GEN;
-            int tg = loadExisting ? (hasSavedWorld ? loadedMeta.terrainGen : 0) : newWorldGen;
-            if (tg < 0 || tg > WorldConfig::CURRENT_TERRAIN_GEN) tg = 0;
+            const int choice = Options::get().terrainChoice;   // 1.2: Debug Options -> Terrain Gen
+            const int newWorldGen = choice == 1 ? 0 : choice == 2 ? WorldConfig::TERRAIN_INSTANT : choice == 3 ? WorldConfig::TERRAIN_SUPERFLAT
+                                                                          : WorldConfig::CURRENT_TERRAIN_GEN;
+            int tg = guest ? guestInfo.terrainGen : loadExisting ? (hasSavedWorld ? loadedMeta.terrainGen : 0) : newWorldGen;
+            if (!WorldConfig::validTerrainGen(tg)) tg = 0;
             WorldConfig::setTerrainGen(tg);
         }
 
@@ -708,6 +917,7 @@ int main(void) {
                 fclose(dimFile);
             }
         }
+        if (guest) currentDimension = guestInfo.dimension == -1 ? -1 : 0;   // 1.2: the host's dimension
         WorldSave::setActiveDimension(currentDimension);
         Chunk::setDimension(currentDimension);
         Liquid::setHell(currentDimension == -1);
@@ -742,7 +952,9 @@ int main(void) {
             }
         }
 
-        if (hasSavedWorld) {
+        if (guest) {
+            worldSeed = guestInfo.seed;
+        } else if (hasSavedWorld) {
             worldSeed = loadedMeta.seed;
         } else if (useCustomSeed) {
             worldSeed = customSeed;   // la que se escribio en Create world, o la "custom default seed" de Options
@@ -754,7 +966,10 @@ int main(void) {
 
         int startChunkX, startChunkZ;
         findLandChunkOffset(worldSeed, startChunkX, startChunkZ);
-        if (currentDimension == -1) { // un mundo guardado dentro del Nether: la ventana de chunks arranca donde está el jugador
+        if (guest) {   // 1.2: the window starts around the host
+            startChunkX = (int)floorf(guestInfo.x / (float)WorldConfig::SIZE_X + 0.5f);
+            startChunkZ = (int)floorf(guestInfo.z / (float)WorldConfig::SIZE_Z + 0.5f);
+        } else if (currentDimension == -1) { // un mundo guardado dentro del Nether: la ventana de chunks arranca donde está el jugador
             startChunkX = (int)floorf(loadedMeta.playerX / (float)WorldConfig::SIZE_X + 0.5f);
             startChunkZ = (int)floorf(loadedMeta.playerZ / (float)WorldConfig::SIZE_Z + 0.5f);
         }
@@ -790,7 +1005,7 @@ NoteBlocks::clearAll(); Minimap::reset();
             ChestStore::loadFromFile(chestPath);
 { char cartPath[80]; WorldSave::getActiveFilePath("carts.dat", cartPath); MinecartManager::loadFromFile(cartPath); }
 { char boatPath[80]; WorldSave::getActiveFilePath("boats.dat", boatPath); BoatManager::loadFromFile(boatPath); }
-Weather::load();
+Weather::load(); PortalLinks::load();
 { char paintPath[80]; WorldSave::getActiveFilePath("paintings.dat", paintPath); PaintingManager::loadFromFile(paintPath); }
 { char signPath[80]; WorldSave::getActiveFilePath("signs.dat", signPath); SignManager::loadFromFile(signPath); }
 { char wolfPath[80]; WorldSave::getActiveFilePath("wolves.dat", wolfPath); HostileManager::loadWolves(wolfPath); }
@@ -813,6 +1028,12 @@ Weather::load();
                 inventory->setSlotDirect(Inventory::ARMOR_BASE + i, (BlockType)loadedMeta.armorType[i], loadedMeta.armorType[i] ? 1 : 0);
                 inventory->setSlotDurability(Inventory::ARMOR_BASE + i, loadedMeta.armorDurability[i]);
             }
+        } else if (guest) {   // 1.2: next to the host (placed when the loading ends), the host's time and spawn
+            player->x = guestInfo.x; player->y = guestInfo.y; player->z = guestInfo.z; player->yaw = guestInfo.yaw;
+            gameTimeTicks = guestInfo.time;
+            if (guestInfo.spawnSet) { worldSpawnX = guestInfo.spawnX; worldSpawnZ = guestInfo.spawnZ; worldSpawnSet = true; }
+            ensureInventoryMap(inventory);
+            guestStart = true;
         } else {
             gameTimeTicks = 0; // mundo nuevo: siempre arranca de día, no hereda la hora de la sesión anterior
             // el inventario arranca vacío: lo de depuración ahora viene en los cofres grandes (opción "debug large chest")
@@ -839,6 +1060,18 @@ Weather::load();
         const unsigned int seed = chunkManager->getSeed();
         float nx = player->x, nz = player->z;
         if (!reload) { if (newDim == -1) { nx /= 8.0f; nz /= 8.0f; } else { nx *= 8.0f; nz *= 8.0f; } }
+        // 1.2: portal linking (PortalLinks.h): remember the portal left through; if a portal used before lies within Beta's 128-block
+        // search of the arrival point, the new chunk window is centred on it so the Teleporter (which searches the loaded window) finds it.
+        // The guest follows the host and keeps no list.
+        portalLinkUsed = false;
+        if (!reload && !Mp::isGuest()) {
+            PortalLinks::remember(currentDimension, player->x, player->y, player->z);
+            float lx, ly, lz;
+            if (PortalLinks::nearest(newDim, nx, player->y, nz, lx, ly, lz)) {
+                nx = lx; nz = lz;
+                portalLinkUsed = true; portalLinkX = lx; portalLinkZ = lz;
+            }
+        }
 
         state = STATE_LOADING;
         TopScreenMenu::suspend();
@@ -898,7 +1131,7 @@ NoteBlocks::clearAll(); Minimap::reset();
         ChestStore::loadFromFile(chestPath);
 { char cartPath[80]; WorldSave::getActiveFilePath("carts.dat", cartPath); MinecartManager::loadFromFile(cartPath); }
 { char boatPath[80]; WorldSave::getActiveFilePath("boats.dat", boatPath); BoatManager::loadFromFile(boatPath); }
-Weather::load();
+Weather::load(); PortalLinks::load();
 { char paintPath[80]; WorldSave::getActiveFilePath("paintings.dat", paintPath); PaintingManager::loadFromFile(paintPath); }
 { char signPath[80]; WorldSave::getActiveFilePath("signs.dat", signPath); SignManager::loadFromFile(signPath); }
 { char wolfPath[80]; WorldSave::getActiveFilePath("wolves.dat", wolfPath); HostileManager::loadWolves(wolfPath); }
@@ -913,6 +1146,7 @@ Weather::load();
         arrivalZ = nz;
         timeInPortal = 0.0f;
         timeUntilPortal = 10; // Minecraft.usePortal: timeUntilPortal = 10 al viajar
+        mpPortalReady = false;
         inPortalFlag = false;
         HandAnimations::reset(); SteveModel::reset(player ? player->yaw : 0.0f);
         lastSkylightStep = -1;
@@ -923,6 +1157,7 @@ Weather::load();
     // Minecraft.respawn: si el mundo no permite reaparecer (el Nether) el jugador pasa primero a la superficie; luego aparece en el punto de aparición
     // del mundo, el mismo que se busca al crear uno. Se guarda lo hecho, se vuelve a crear el mundo y se espera a que se genere (pantalla de carga).
     auto respawnPlayer = [&]() {
+        mpRespawnWait = false; mpPortalReady = false; mpFollowHost = false;
         const unsigned int seed = chunkManager->getSeed();
         state = STATE_LOADING;
         TopScreenMenu::suspend();
@@ -1025,7 +1260,7 @@ NoteBlocks::clearAll(); Minimap::reset();
         ChestStore::loadFromFile(chestPath);
 { char cartPath[80]; WorldSave::getActiveFilePath("carts.dat", cartPath); MinecartManager::loadFromFile(cartPath); }
 { char boatPath[80]; WorldSave::getActiveFilePath("boats.dat", boatPath); BoatManager::loadFromFile(boatPath); }
-Weather::load();
+Weather::load(); PortalLinks::load();
 { char paintPath[80]; WorldSave::getActiveFilePath("paintings.dat", paintPath); PaintingManager::loadFromFile(paintPath); }
 { char signPath[80]; WorldSave::getActiveFilePath("signs.dat", signPath); SignManager::loadFromFile(signPath); }
 { char wolfPath[80]; WorldSave::getActiveFilePath("wolves.dat", wolfPath); HostileManager::loadWolves(wolfPath); }
@@ -1117,7 +1352,10 @@ Weather::load();
 
         // sleepInBedAt: NOT_POSSIBLE_NOW de dia (sin chat no hay mensaje) y TOO_FAR_AWAY a mas de 3 de ancho, 2 de alto
         if (sleeping || healthState.dead) return;
-        if (computeSkylightSubtract(gameTimeTicks) < 4) return;
+        if (computeSkylightSubtract(gameTimeTicks) < 4) {
+            if (Mp::active()) ChatLog::add("You can only sleep at night", 0xFFFFFF);   // 1.2: tile.bed.noSleep (the chat exists only in multiplayer)
+            return;
+        }
         if (fabsf(player->x - (float)(gx - 4)) > 3.0f || fabsf((player->y + 0.5f) - (float)(gy - 1)) > 2.0f || fabsf(player->z - (float)(gz - 4)) > 3.0f) return;
 
         float ex, ey, ez;
@@ -1201,6 +1439,11 @@ Weather::load();
         chestSelectedSlot = 0;
         craftingOpen = false;
         inventoryOpen = true; // la pantalla de abajo reutiliza el inventario
+        if (Mp::isGuest()) {   // 1.2: the host's contents (they replace what is shown as soon as they arrive)
+            int cells[2][3];
+            for (int k = 0; k < (v.part[1] ? 2 : 1); k++) { cells[k][0] = v.part[k]->gx; cells[k][1] = v.part[k]->gy; cells[k][2] = v.part[k]->gz; }
+            Mp::containerOpened(cells, v.part[1] ? 2 : 1);
+        }
         inventorySelectedSlot = -1;
         CraftingScreen::showChestTop(chestView, chestSelectedSlot);
         InventoryScreen::show(*inventory, selectedSlot, -1);
@@ -1216,6 +1459,7 @@ Weather::load();
         v.part[0] = self;
         v.part[1] = nullptr;
         chestView = v;
+        if (Mp::isGuest()) { const int cells[1][3] = { { gx, gy, gz } }; Mp::containerOpened(cells, 1); }   // 1.2: the host's contents
         chestOpen = true;
         chestSelectedSlot = 0;
         craftingOpen = false;
@@ -1269,6 +1513,22 @@ Weather::load();
         }
     };
 
+    // 1.2: a chest or dispenser broken by the guest of a local multiplayer game: what the host holds there is spilled here
+    auto spillContainerAt = [&](int gx, int gy, int gz) {
+        const float bx = (float)gx - WorldConfig::SIZE_X / 2.0f + 0.5f, by = (float)gy - 1.0f, bz = (float)gz - WorldConfig::SIZE_Z / 2.0f + 0.5f;
+        if (FurnaceData* fd = Furnace::find(gx, gy, gz)) {   // a furnace: its three slots
+            for (int s = 0; s < 3; s++)
+                if (!fd->slot[s].empty && fd->slot[s].count > 0) spillStack(fd->slot[s].type, fd->slot[s].count, fd->slot[s].durability, bx, by, bz);
+            Furnace::remove(gx, gy, gz);
+            return;
+        }
+        ChestData* cd = ChestStore::find(gx, gy, gz);
+        if (!cd) return;
+        for (int s = 0; s < ChestStore::SLOTS; s++)
+            if (cd->slot[s].count) spillStack((BlockType)cd->slot[s].type, cd->slot[s].count, cd->slot[s].durability, bx, by, bz);
+        ChestStore::remove(gx, gy, gz);
+    };
+
     auto closeFurnaceMenu = [&]() {
         furnaceOpen = false;
         openFurnace = nullptr;
@@ -1293,20 +1553,40 @@ Weather::load();
                 if (chunkManager->getChunkByChunkCoord(rcx, rcz) && Partial::jukeboxRecord(*chunkManager, rgx, rgy, rgz) == BlockType::AIR) Music::stopRecordAt(rgx, rgy, rgz);
             }
         }
-        Music::update(state == STATE_PLAYING);   // background music (streams from /mcdsefiles/music); stops by itself outside the game
+        Music::update(state == STATE_PLAYING);   // background music (streams from /mcdsefiles/music), 1.2: in the menus too
+        Net::update();   // 1.2: local multiplayer link (one frame each way per iteration, keepalive, handshake); idle when not in use
         u32 keys_down = keysDown();
         u32 keys_held = keysHeld();
+        // 1.2: held D-pad keeps moving the selection in the menus and in the chest grid (libnds key repeat: first repeat after 15 scans,
+        // then every 4). Only for menu navigation: the game itself keeps reading keys_down / keys_held.
+        static bool s_repeatSet = false;
+        if (!s_repeatSet) { keysSetRepeat(15, 4); s_repeatSet = true; }
+        const u32 DPAD_KEYS = KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT;
+        const u32 navDown = keys_down | (keysDownRepeat() & DPAD_KEYS);
+        const u32 navDownUD = keys_down | (keysDownRepeat() & (KEY_UP | KEY_DOWN));   // settings: left / right change values, no repeat there
+        s_invModelFrames++;
+        {   // 1.2: Debug Options "L+R Jump" (experimental): in game, L and R held together are a jump, not a break and a place
+            const bool chord = Options::get().lrJump && state == STATE_PLAYING && !paused && !inventoryOpen && !craftingOpen && !furnaceOpen &&
+                               !chestOpen && (keys_held & KEY_L) && (keys_held & KEY_R);
+            if (chord) { keys_held &= ~(u32)(KEY_L | KEY_R); keys_down &= ~(u32)(KEY_L | KEY_R); }
+            Controls::setForcedJump(chord);
+        }
 
         // El panorama vive en el menú principal, en opciones y en la selección de mundo: en cualquier otro estado se libera (y el juego recupera su VRAM y su proyección)
-        if (state != STATE_MENU && state != STATE_OPTIONS && state != STATE_TEXTUREPACKS && state != STATE_WORLD_SELECT && state != STATE_CREATE_WORLD) TopScreenMenu::suspend();
+        if (state != STATE_MENU && state != STATE_OPTIONS && state != STATE_TEXTUREPACKS && state != STATE_WORLD_SELECT && state != STATE_CREATE_WORLD &&
+            state != STATE_MULTIPLAYER && state != STATE_JOIN) TopScreenMenu::suspend();
 
         if (state == STATE_MENU) {
             TopScreenMenu::tick();
             // 1.1: GuiMainMenu (BetaGui): touch or D-pad + A; the click sound is played by the menu
-            const SubScreenMenu::Action ma = SubScreenMenu::update(keys_down);
+            const SubScreenMenu::Action ma = SubScreenMenu::update(navDown);
             if (ma == SubScreenMenu::SINGLEPLAYER) {
+                mpHostMode = false;
                 state = STATE_WORLD_SELECT;
                 WorldSelectMenu::init();
+            } else if (ma == SubScreenMenu::LOCAL_MULTIPLAYER) {   // 1.2
+                state = STATE_MULTIPLAYER;
+                LocalMultiplayerMenu::open();
             } else if (ma == SubScreenMenu::OPTIONS) {
                 state = STATE_OPTIONS;
                 SettingsMenu::open();
@@ -1315,6 +1595,7 @@ Weather::load();
                 TexturePackMenu::open(false);
             } else if (ma == SubScreenMenu::SKINS) {
                 state = STATE_TEXTUREPACKS;   // el mismo menu de lista, con las skins
+                TopScreenMenu::setPlayerShown(true);   // 1.2: the title without the logo and the player in 3D with the skin chosen
                 TexturePackMenu::open(true);
             }
 
@@ -1322,9 +1603,49 @@ Weather::load();
             continue;
         }
 
+        if (state == STATE_MULTIPLAYER) {   // 1.2: Local Multiplayer (ROADMAP-MULTIPLAYER.md, phase 2)
+            TopScreenMenu::tick();
+            const LocalMultiplayerMenu::Action la = LocalMultiplayerMenu::update(navDown);
+            if (la == LocalMultiplayerMenu::BACK) {
+                state = STATE_MENU;
+                SubScreenMenu::init(WorldSave::worldSlotExists(1));
+            } else if (la == LocalMultiplayerMenu::HOST) {
+                mpHostMode = true;
+                state = STATE_WORLD_SELECT;
+                WorldSelectMenu::init(true);
+            } else if (la == LocalMultiplayerMenu::JOIN) {
+                state = STATE_JOIN;
+                JoinMenu::open();
+            }
+            swiWaitForVBlank();
+            continue;
+        }
+
+        if (state == STATE_JOIN) {
+            TopScreenMenu::tick();
+            const JoinMenu::Action ja = JoinMenu::update(navDown, keys_held);
+            if (ja == JoinMenu::BACK) {
+                Mp::end();
+                state = STATE_MULTIPLAYER;
+                LocalMultiplayerMenu::open();
+            } else if (ja == JoinMenu::JOINED) {
+                Mp::beginGuest(JoinMenu::hostName());   // 1.2: the host sends its world info first
+            }
+            if (state == STATE_JOIN && Mp::isGuest()) {
+                if (Net::joinState() != Net::JOIN_ACCEPTED) Mp::end();   // disconnected (the menu shows why) or Disconnect pressed
+                else if (Mp::pollJoin(guestInfo)) {
+                    startWorld(false, 0, nullptr, false, 0);   // the host's world, as a guest (see startWorld)
+                    LoadingScreen::show("Joining world");
+                }
+            }
+            swiWaitForVBlank();
+            continue;
+        }
+
         if (state == STATE_TEXTUREPACKS) {
             TopScreenMenu::tick();
-            if (TexturePackMenu::update(keys_down, keys_held)) {
+            if (TexturePackMenu::update(navDown, keys_held)) {
+                TopScreenMenu::setPlayerShown(false);
                 state = STATE_MENU;
                 SubScreenMenu::init(WorldSave::worldSlotExists(1));
             }
@@ -1335,7 +1656,7 @@ Weather::load();
 
         if (state == STATE_OPTIONS) {
             TopScreenMenu::tick();
-            if (SettingsMenu::update(keys_down, keys_held)) {
+            if (SettingsMenu::update(navDownUD, keys_held)) {
                 autoJumpEnabled = Options::get().autoJump;
                 controlMode = Options::get().controlMode;
                 state = STATE_MENU;
@@ -1349,16 +1670,26 @@ Weather::load();
         if (state == STATE_WORLD_SELECT) {
             TopScreenMenu::tick();
             // 1.1: GuiSelectWorld (BetaGui); delete and rename are handled inside, the click sounds too
-            const WorldSelectMenu::Action wa = WorldSelectMenu::update(keys_down, keys_held);
+            const WorldSelectMenu::Action wa = WorldSelectMenu::update(navDown, keys_held);
             if (wa == WorldSelectMenu::BACK) {
-                state = STATE_MENU;
-                SubScreenMenu::init(WorldSave::worldSlotExists(1));
-                TopScreenMenu::init();
+                if (mpHostMode) {   // 1.2: back to Local Multiplayer
+                    state = STATE_MULTIPLAYER;
+                    LocalMultiplayerMenu::open();
+                } else {
+                    state = STATE_MENU;
+                    SubScreenMenu::init(WorldSave::worldSlotExists(1));
+                    TopScreenMenu::init();
+                }
             } else if (wa == WorldSelectMenu::CREATE) {
                 state = STATE_CREATE_WORLD;
                 NewWorldMenu::open();
             } else if (wa == WorldSelectMenu::PLAY) {
                 const int selected = WorldSelectMenu::playWorldNum();
+                if (selected > 0 && mpHostMode) {   // 1.2: advertise the world (the beacon carries the username and the world name)
+                    char wname[40];
+                    if (!WorldSave::readWorldName(selected, wname, sizeof(wname))) snprintf(wname, sizeof(wname), "World %d", selected);
+                    if (Net::hostBegin(LocalMultiplayerMenu::username(), wname, LocalMultiplayerMenu::maxGuests())) Mp::beginHost();   // 1.2: fixed preset before the world opens
+                }
                 if (selected > 0) startWorld(true, selected, nullptr, false, 0);
             }
 
@@ -1368,11 +1699,12 @@ Weather::load();
 
         if (state == STATE_CREATE_WORLD) {
             TopScreenMenu::tick();
-            const NewWorldMenu::Result cwResult = NewWorldMenu::update(keys_down);
+            const NewWorldMenu::Result cwResult = NewWorldMenu::update(navDown);
             if (cwResult == NewWorldMenu::RES_CANCEL) {
                 state = STATE_WORLD_SELECT;
-                WorldSelectMenu::init();
+                WorldSelectMenu::init(mpHostMode);
             } else if (cwResult == NewWorldMenu::RES_CREATE) {
+                if (mpHostMode && Net::hostBegin(LocalMultiplayerMenu::username(), NewWorldMenu::getName(), LocalMultiplayerMenu::maxGuests())) Mp::beginHost();   // 1.2
                 // Seed: la escrita aqui; si se dejo vacia y las opciones piden una custom, esa; si no, aleatoria
                 unsigned int cwSeed = 0;
                 bool cwUseSeed = NewWorldMenu::getSeed(cwSeed);
@@ -1398,20 +1730,47 @@ Weather::load();
                 } while (!(hotRespawn ? chunkManager->isNearComplete(1) : chunkManager->isGenerationComplete()) && Prof::now() - loadStart < 33514u * 30);   // 1.1: ~2 vblanks of work per wait (was 15 ms)
                 LoadingScreen::progress(hotRespawn ? chunkManager->loadPercent(1) : chunkManager->loadPercent());   // 1.1: the "Building terrain" bar
             }
+            {   // 1.2: the multiplayer session keeps going on the loading screen (the guest gets the host's chunks here)
+                const Mp::Event lev = mpUpdate(true);
+                if ((lev == Mp::EV_LOST || lev == Mp::EV_HOST_LEFT) && Mp::isGuest()) {
+                    mpLeaveMsg = lev == Mp::EV_LOST ? "Connection lost" : "The host closed the world";
+                    quitRequested = true;
+                    state = STATE_PLAYING;   // the quit path below takes it back to the menus
+                    swiWaitForVBlank();
+                    continue;
+                }
+            }
 
-            if (hotRespawn ? chunkManager->isNearComplete(1) : chunkManager->isGenerationComplete()) {
-                if (arrivalPending) {
+            bool mpHostThere = true;   // 1.2 phase 6: a guest following the host waits until the host has arrived (its final position)
+            if (arrivalPending && mpFollowHost) { Mp::Partner pt; mpHostThere = !Mp::partner(pt) || (pt.dim == currentDimension && !pt.loading); }
+            if ((hotRespawn ? chunkManager->isNearComplete(1) : chunkManager->isGenerationComplete()) && Mp::guestSynced() && mpHostThere) {
+                if (arrivalPending && mpFollowHost) {
+                    arrivalPending = false; mpFollowHost = false;
+                    Mp::Partner pt;
+                    if (Mp::partner(pt) && pt.dim == currentDimension) { player->teleportTo(pt.x, pt.y, pt.z); player->yaw = pt.yaw; }
+                    else { player->x = arrivalX; player->z = arrivalZ; }
+                } else if (arrivalPending) {
                     // Llegada por un portal (Teleporter): el portal más cercano en los chunks cargados o, si no hay, uno nuevo
                     arrivalPending = false;
                     float tx, ty, tz;
                     if (chunkManager->teleportToPortal(arrivalX, player->y, arrivalZ, (unsigned int)gameTimeTicks * 2654435761u + 12345u, tx, ty, tz)) {
                         player->teleportTo(tx, ty, tz);
+                        if (!Mp::isGuest()) {   // 1.2: a remembered portal that is gone is forgotten; the arrival portal is remembered
+                            if (portalLinkUsed && (fabsf(tx - portalLinkX) > 3.0f || fabsf(tz - portalLinkZ) > 3.0f))
+                                PortalLinks::forget(currentDimension, portalLinkX, 0.0f, portalLinkZ);
+                            PortalLinks::remember(currentDimension, tx, ty, tz);
+                        }
+                        portalLinkUsed = false;
                     } else {
                         player->x = arrivalX;
                         player->z = arrivalZ;
                     }
                 } else if (reloadWorldPending) {
                     reloadWorldPending = false; keepEntitiesOnLoad = true;   // cambio de chunk mode en partida: el jugador sigue donde estaba
+                } else if (guestStart && !respawnPending) {   // 1.2: the guest appears where the host was
+                    guestStart = false;
+                    player->teleportTo(guestInfo.x, guestInfo.y, guestInfo.z);
+                    player->yaw = guestInfo.yaw;
                 } else if (!hasSavedWorld || respawnPending) {
                     const bool wasRespawn = respawnPending;
                     respawnPending = false;
@@ -1507,7 +1866,7 @@ Weather::load();
         hotRespawn = false;
         Redstone::setEntityEnumerator(redstoneEnumerateEntities, &redstoneCtx);
         Redstone::setMinecartEnumerator(redstoneEnumerateMinecarts, nullptr);
-        SheepManager::setActive(currentDimension == 0);                                            // ninguna en el Nether
+        SheepManager::setActive(currentDimension == 0 && !Mp::isGuest());                          // ninguna en el Nether (1.2: the guest has no mobs of its own)
 
                 state = STATE_PLAYING;
 
@@ -1526,9 +1885,22 @@ Weather::load();
         // --- STATE_PLAYING ---
         // Game Over (GuiGameOver): Respawn reaparece; Title menu sale al menú sin guardar, con lo que el mundo vuelve a antes de morir
         bool titleMenuRequested = false;
+        // 1.2 phase 6: dead in the Nether with another player still there (alive, or dead without pressing Respawn): Respawn waits for it
+        auto mpMustWaitRespawn = [&]() -> bool {
+            if (currentDimension == -1 && Mp::multi()) {   // 1.3: until nobody is left in the Nether but the dead who also wait
+                const Mp::Others o = Mp::othersIn(-1);
+                return o.alive > 0 || o.dead > o.waiting;
+            }
+            Mp::Partner pt;
+            return currentDimension == -1 && Mp::partner(pt) && pt.dim == -1 && !(pt.dead && pt.respawnWait);
+        };
+        if (healthState.dead && mpRespawnWait && !mpMustWaitRespawn()) { respawnPlayer(); continue; }
         if (healthState.dead && (keys_down & (KEY_TOUCH | KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT | KEY_A))) {
             const GameOverScreen::Action ga = GameOverScreen::update(keys_down);   // 1.1: GuiGameOver (BetaGui), touch or D-pad + A
-            if (ga == GameOverScreen::RESPAWN) { respawnPlayer(); continue; }
+            if (ga == GameOverScreen::RESPAWN) {
+                if (mpMustWaitRespawn()) { mpRespawnWait = true; GameOverScreen::setWaiting(true); }
+                else { respawnPlayer(); continue; }
+            }
             if (ga == GameOverScreen::TITLE) titleMenuRequested = true;
         }
         static bool touchSuppressed = false;   // el toque que abre o cierra la debug screen no debe hacer nada mas hasta soltar
@@ -1542,7 +1914,16 @@ Weather::load();
             // 1.1: minibutton3 opens the debug menu (the game keeps running); its Show Console opens the debug screen, and with that open,
             // touching anywhere closes it and goes back to the hotbar
             if (healthState.dead && debugMenuOpen) { debugMenuOpen = false; HotbarIcons::setSuppressed(false); }
-            const DebugMenu::State dbgState = { currentDimension == 0, Weather::rainingFlag(), computeNightFactor(gameTimeTicks) > 0.5f };
+            const DebugMenu::State dbgState = { currentDimension == 0, Weather::rainingFlag(), computeNightFactor(gameTimeTicks) > 0.5f,
+                                                Mp::isHost(), Mp::multi() ? Net::maxGuests() : 1,
+                                                { Mp::guestPresentAt(0), Mp::guestPresentAt(1), Mp::guestPresentAt(2) },
+                                                { Mp::guestOpAt(0), Mp::guestOpAt(1), Mp::guestOpAt(2) },
+                                                { Mp::guestNameAt(0), Mp::guestNameAt(1), Mp::guestNameAt(2) } };
+            if (Mp::isHost()) {   // 1.2: Rain and Time asked by a guest with OP
+                const Mp::WorldRequest wr = Mp::popWorldRequest();
+                if (wr == Mp::REQ_RAIN && currentDimension == 0) Weather::setRain(!Weather::rainingFlag());
+                else if (wr == Mp::REQ_TIME) gameTimeTicks = dbgState.night ? DEBUG_NOON_TICKS : DEBUG_MIDNIGHT_TICKS;
+            }
             if (!paused && !healthState.dead && (keys_down & KEY_TOUCH)) {
                 if (consoleVisible) {
                     consoleVisible = false;
@@ -1556,9 +1937,10 @@ Weather::load();
                     DebugMenu::open(dbgState);
                     touchSuppressed = true;
                 } else if (debugMenuOpen && !touchSuppressed) {
-                    const DebugMenu::Action da = DebugMenu::update(keys_down, dbgState);
-                    if (da == DebugMenu::TOGGLE_RAIN) Weather::setRain(!Weather::rainingFlag());
-                    else if (da == DebugMenu::TOGGLE_TIME) gameTimeTicks = dbgState.night ? DEBUG_NOON_TICKS : DEBUG_MIDNIGHT_TICKS;   // noon / midnight
+                    const DebugMenu::Action da = DebugMenu::update(navDownUD, dbgState);
+                    if (da == DebugMenu::TOGGLE_RAIN) { if (Mp::isGuest()) Mp::requestWorld(Mp::REQ_RAIN); else Weather::setRain(!Weather::rainingFlag()); }
+                    else if (da == DebugMenu::TOGGLE_TIME) { if (Mp::isGuest()) Mp::requestWorld(Mp::REQ_TIME); else gameTimeTicks = dbgState.night ? DEBUG_NOON_TICKS : DEBUG_MIDNIGHT_TICKS; }   // noon / midnight
+                    else if (da == DebugMenu::TOGGLE_OP) { const int ok = DebugMenu::opTarget(); Mp::setGuestOpAt(ok, !Mp::guestOpAt(ok)); touchSuppressed = true; }
                     else if (da == DebugMenu::CLOSE || da == DebugMenu::SHOW_CONSOLE) {
                         debugMenuOpen = false;
                         HotbarIcons::setSuppressed(false);
@@ -1585,6 +1967,7 @@ Weather::load();
             const bool closeNow = paused && pauseView == 1 && (keys_down & (KEY_START | KEY_B));   // 1.1: B closes it too (Esc in the Beta)
             auto closePause = [&]() {
                 paused = false; pauseView = 0;
+                pauseSaved = false;   // 1.2: playing again: Save is available again and quitting asks again
                 if (consoleVisible) { consoleDemoInit(); }
                 else {
                     GameplayHotbar::invalidate();   // la imagen de pausa es de 8 bits: render() vuelve a crear el fondo de la hotbar (16 bits) sin tocar la pantalla de arriba
@@ -1597,6 +1980,8 @@ Weather::load();
                 consoleVisible = false;
                 if (debugMenuOpen) { debugMenuOpen = false; HotbarIcons::setSuppressed(false); }   // the pause menu takes the bottom screen
                 paused = true; pauseView = 1;
+                pauseSaved = false;
+                PauseScreen::setSaveEnabled(true);
                 Sound::uiClick();
                 PauseScreen::show();
             } else if (closeNow) {
@@ -1606,10 +1991,30 @@ Weather::load();
                 const PauseScreen::Button pb = PauseScreen::update(keys_down);   // 1.1: GuiIngameMenu (BetaGui), touch or D-pad + A; plays the click
                 if (pb == PauseScreen::BTN_BACK) closePause();
                 else if (pb == PauseScreen::BTN_OPTIONS) { pauseView = 2; chunkModeAtOptions = Options::get().chunkMode; SettingsMenu::open(); }
-                else if (pb == PauseScreen::BTN_SAVE) saveRequested = true;
-                else if (pb == PauseScreen::BTN_QUIT) quitRequested = true;
+                else if (pb == PauseScreen::BTN_SAVE) {   // 1.2
+                    if (Mp::isGuest()) PauseScreen::setStatus("Only the host can save", 0xFFFFFF);
+                    else {
+                        saveRequested = true;
+                        PauseScreen::setSaveEnabled(false);   // 1.2: greyed while saving and after it worked (no save spam)
+                        PauseScreen::setStatus("Saving...", 0xFFFFFF);
+                    }
+                }
+                else if (pb == PauseScreen::BTN_QUIT) {
+                    // 1.2: not saved from this pause menu: ask first (the guest has nothing to save, the host keeps its data)
+#ifdef MC_EMULATOR
+                    const bool askFirst = false;   // emulator edition: nothing can be saved, so there is nothing to ask
+#else
+                    const bool askFirst = !pauseSaved && !Mp::isGuest();
+#endif
+                    if (!askFirst) quitRequested = true;
+                    else { pauseView = 3; PauseScreen::showConfirm(); }
+                }
+            } else if (paused && pauseView == 3) {
+                const PauseScreen::Confirm pc = PauseScreen::updateConfirm(keys_down);
+                if (pc == PauseScreen::CONFIRM_QUIT) quitRequested = true;
+                else if (pc == PauseScreen::CONFIRM_CANCEL) { pauseView = 1; PauseScreen::show(); }
             } else if (paused && pauseView == 2) {
-                if (SettingsMenu::update(keys_down, keys_held)) {
+                if (SettingsMenu::update(navDownUD, keys_held)) {
                     autoJumpEnabled = Options::get().autoJump;
                     controlMode = Options::get().controlMode;
                     if (Options::get().chunkMode != chunkModeAtOptions) reloadChunkModeRequested = true;   // se aplica al instante: se recarga el mundo con el modo nuevo
@@ -1629,6 +2034,10 @@ Weather::load();
             quitRequested = false; paused = false; pauseView = 0;
             Prof::flushSpikes();   // se guardan los picos anotados antes de salir
             state = STATE_MENU;
+            const bool wasGuest = Mp::isGuest();
+            Mp::end();     // 1.2: says goodbye to the other console, restores the options
+            Net::stop();   // 1.2: no longer hosting / joined
+            mpHostMode = false;
 
             WorldSave::endSession();
 
@@ -1639,6 +2048,13 @@ Weather::load();
             player = nullptr;
             inventory = nullptr;
 
+            if (wasGuest) {   // 1.2: back to the multiplayer screens (Join Game with the reason, if the link ended it)
+                TopScreenMenu::init();
+                if (mpLeaveMsg) { state = STATE_JOIN; JoinMenu::openMessage(mpLeaveMsg); }
+                else { state = STATE_MULTIPLAYER; LocalMultiplayerMenu::open(); }
+                mpLeaveMsg = nullptr;
+                continue;
+            }
             SubScreenMenu::init(WorldSave::worldSlotExists(1));
             TopScreenMenu::init();
 
@@ -1653,7 +2069,7 @@ Weather::load();
             elapsedFrames = (int)(paceAcc / FRAME_TICKS);
             paceAcc -= (u32)elapsedFrames * FRAME_TICKS;
             if (elapsedFrames > 6) elapsedFrames = 6;   // a long stall (a save, a menu) is not caught up: the game just goes on
-            if (!paused) frameCounter += elapsedFrames;
+            if (!paused || Mp::active()) frameCounter += elapsedFrames;   // 1.2: a shared world does not stop for one player's pause menu
             if (frameCounter > 9) frameCounter = 9;      // at most 3 ticks behind
             framesSinceRender += elapsedFrames;
         }
@@ -1667,10 +2083,120 @@ Weather::load();
         const int renderIntervalNow = Options::get().fps60 ? (chunkManager->nearChunksPending() ? 2 : 1)
                                     : (Options::get().frameRate30 && !chunkManager->nearChunksPending()) ? 2 : 3;
         const bool willRender = (framesSinceRender >= renderIntervalNow && !catchUp) || framesSinceRender >= 6;
-        const bool willTick = !paused && frameCounter >= 3;
+        const bool willTick = (!paused || Mp::active()) && frameCounter >= 3;
         Governor::setEnabled(false);
         Chunk::setBudgetPercent(catchUp ? 25 : (willRender && willTick) ? 50 : (willRender || willTick) ? 100 : 200);
-        { PROF(Prof::UPDATE); chunkManager->update(player->x, player->z); }
+        {
+            float ucx = player->x, ucz = player->z;
+            Mp::Remote ur;
+            const bool urOk = Mp::isHost() && Mp::remote(ur);
+            if (Mp::isHost()) {   // 1.2: the host keeps a window around its guest (no tether); the mobs live around both. 1.3: around each guest
+                bool wideNow = false;
+                for (int k = 0; k < 3; k++) {
+                    Mp::Remote gk;
+                    const bool on = Mp::guestAt(k, gk);
+                    const bool has = chunkManager->setGuestCenterAt(k, on, on ? gk.x : 0.0f, on ? gk.z : 0.0f);
+                    if (has) wideNow = true;
+                    MobCull::Anchor& an = MobCull::anchorAt(k);
+                    an.on = has;
+                    if (has) { an.x = gk.x; an.y = gk.y; an.z = gk.z; }
+                }
+                if (Mp::multi()) wideNow = chunkManager->guestWindowCapacity() >= Net::maxGuests();   // every guest gets one: no tether for anybody
+                Mp::setWide(wideNow);
+            } else {
+                for (int k = 0; k < 3; k++) MobCull::anchorAt(k).on = false;
+            }
+            if (Mp::active()) {   // 1.2: both consoles on a DSi: the shared preset grows to the dsi chunk mode (7 x 7), and back when the guest leaves
+                // a free game on a DS host: the fast mode (3 x 3) for both, the host's pool only has room for that (two windows)
+                const int want = Mp::isHost() ? ((Mp::hostFree() && !isDSiMode()) ? 0 : (Mp::guestPresent() && isDSiMode() && Mp::peerIsDSi() && !Mp::multi()) ? 2 : 1)
+                                              : (Mp::hostFastMode() ? 0 : (Mp::hostDsiMode() && isDSiMode()) ? 2 : 1);
+                if (want != chunkManager->chunkMode()) {
+                    Options::get().chunkMode = (unsigned char)chunkManager->setChunkMode(want);
+                    renderer.setupProjection(); glMatrixMode(GL_MODELVIEW);   // fog and far plane follow the render distance
+                }
+                if (Mp::isHost()) { Mp::setDsiMode(chunkManager->chunkMode() == 2); Mp::setFastMode(chunkManager->chunkMode() == 0); }
+            }
+            // 1.2: a dead host's chunk window follows its living guest (the dead one cannot move; the guest needs the world around it)
+            if (Mp::isHost() && healthState.dead && urOk && !ur.dead && !Mp::wide()) { ucx = ur.x; ucz = ur.z; }
+            PROF(Prof::UPDATE); chunkManager->update(ucx, ucz);
+        }
+        {   // 1.2: local multiplayer session: messages, chunk data, player state
+            const Mp::Event pev = mpUpdate(false);
+            if (Mp::active()) {   // 1.2: the chat's "<name> joined the game." (yellow, as the Beta server's "\u00a7e")
+                char jn[20], line[48];
+                if (s_chatPrime == 0 && Mp::isGuest()) { snprintf(line, sizeof(line), "%s joined the game.", Net::myName()); ChatLog::add(line, 0xFFFF55); }
+                const bool quiet = Mp::isGuest() && s_chatPrime < 120;   // a guest that just came in: the others were already there
+                if (s_chatPrime < 120) s_chatPrime++;
+                while (Mp::popJoined(jn, sizeof(jn))) {
+                    if (quiet) continue;
+                    snprintf(line, sizeof(line), "%s joined the game.", jn);
+                    ChatLog::add(line, 0xFFFF55);
+                }
+            }
+            static bool mpChestWasOpen = false;   // 1.2: the guest's open container: its menu closed, or the host changed it
+            if (Mp::isGuest()) {
+                if (mpChestWasOpen && !chestOpen) Mp::containerClosed();
+                if (chestOpen && Mp::takeContainerRefresh()) CraftingScreen::showChestTop(chestView, chestSelectedSlot);
+            }
+            mpChestWasOpen = chestOpen;
+            {   // 1.2 phase 6: the host went through a portal with this guest: the same dimension, next to it
+                int td;
+                if (Mp::popTravel(td) && td != currentDimension && !healthState.dead) {
+                    if (sleeping) { sleeping = false; sleepTimer = 0; }
+                    mpFollowHost = true;
+                    changeDimension();
+                    continue;
+                }
+                // 1.3: safety net: a living guest in another dimension than its living host (it joined while the others were going
+                // through a portal, a lost travel message...) follows it by itself after 2 seconds
+                static int mpDimMismatch = 0;
+                Mp::Partner hp;
+                if (Mp::isGuest() && !healthState.dead && !sleeping && Mp::partner(hp) && !hp.dead && !hp.loading && hp.dim != currentDimension) {
+                    if (++mpDimMismatch > 120) {
+                        mpDimMismatch = 0;
+                        mpFollowHost = true;
+                        changeDimension();
+                        continue;
+                    }
+                } else mpDimMismatch = 0;
+            }
+            if (Mp::isGuest()) {   // 1.2: the pig the guest rides, for the host (nobody else mounts it)
+                static int mpRideWas = -1;
+                const int ri = AnimalManager::ridingIndex();
+                const int rideNow = ri >= 0 ? ri + SheepManager::ANIMAL_BASE : -1;
+                if (rideNow != mpRideWas) { Mp::rideMob(rideNow); mpRideWas = rideNow; }
+            }
+            static bool mpFurnaceWasOpen = false;   // 1.2: the same for a furnace
+            if (Mp::isGuest() && mpFurnaceWasOpen && !furnaceOpen) Mp::containerClosed();
+            mpFurnaceWasOpen = furnaceOpen;
+            {   // 1.2: what the host did with the guest's item on one of its mobs: the item is used up here
+                int rs, rh, rb;
+                while (Mp::popMobResult(rs, rh, rb)) {
+                    if (!inventory || inventory->isSlotEmpty(rs) || (int)inventory->getSlotType(rs) != rh) continue;
+                    if (rb & 8) inventory->setSlotDirect(rs, BlockType::MILK_BUCKET, 1);
+                    else if (!pseudoCreativeOn()) {
+                        if (rb & 2) inventory->reduceDurability(rs, 1);
+                        if (rb & (1 | 4 | 16)) inventory->removeOneFromSlot(rs);
+                    }
+                    if (consoleVisible) { consoleDemoInit(); } else if (!inventoryOpen && !craftingOpen) { HotbarIcons::render(*inventory, selectedSlot); }
+                }
+            }
+            {   // 1.2: the guest's inventory and health as the host kept them (players/<name>.dat), when it joins again
+                Mp::PlayerData pd;
+                if (Mp::takeInventory(pd) && inventory) {
+                    for (int i = 0; i < Inventory::SLOT_COUNT && i < 40; i++) {
+                        inventory->setSlotDirect(i, (BlockType)pd.type[i], pd.count[i]);
+                        inventory->setSlotDurability(i, pd.durability[i]);
+                    }
+                    if (pd.health >= 1 && pd.health <= Health::MAX_HEALTH) { healthState.health = pd.health; healthState.prevHealth = pd.health; }
+                    if (consoleVisible) { consoleDemoInit(); } else if (!inventoryOpen && !craftingOpen) { HotbarIcons::render(*inventory, selectedSlot); }
+                }
+            }
+            if ((pev == Mp::EV_LOST || pev == Mp::EV_HOST_LEFT) && Mp::isGuest() && !quitRequested) {
+                mpLeaveMsg = pev == Mp::EV_LOST ? "Connection lost" : "The host closed the world";
+                quitRequested = true;
+            }
+        }
 
         touchPosition touchXY;
         touchRead(&touchXY);
@@ -1756,10 +2282,12 @@ Weather::load();
             inventorySelectedSlot = -1;
 
             if (inventoryOpen) {
-                LoadingScreen::showTopDirtOnly(); // reutilizamos el fondo de tierra, esta vez solo nos interesa la pantalla SUPERIOR
+                InventoryTop::show(invTopLabel(*inventory, inventorySelectedSlot, selectedSlot));   // 1.2: dirt + tooltip, the player in 3D in front
                 InventoryScreen::show(*inventory, selectedSlot, inventorySelectedSlot);
             } else {
-                videoSetMode(MODE_0_3D);
+                // 1.2: the 3D buffer still holds the inventory's player: the dirt stays until the first world image is queued (s_reveal3D)
+                if (InventoryTop::shown()) { videoSetMode(MODE_5_2D | DISPLAY_BG3_ACTIVE); s_reveal3D = 1; }
+                else videoSetMode(MODE_0_3D);
                 if (consoleVisible) {
                     consoleDemoInit();
                 } else {
@@ -1814,8 +2342,14 @@ Weather::load();
                         inventorySelectedSlot = tapped;
                         InventoryScreen::show(*inventory, selectedSlot, inventorySelectedSlot);
                     } else {
-                        inventory->swapOrMerge(inventorySelectedSlot, tapped);
-                        inventorySelectedSlot = -1;
+                        // 1.2: L held moves one item, R held half the stack; what stays in the slot keeps it selected, to drop more
+                        const int split = (keys_held & KEY_L) ? 1 : (keys_held & KEY_R) ? 2 : 0;
+                        if (inventorySelectedSlot != -1 && inventory->moveSome(inventorySelectedSlot, tapped, split)) {
+                            if (inventory->isSlotEmpty(inventorySelectedSlot)) inventorySelectedSlot = -1;
+                        } else {
+                            inventory->swapOrMerge(inventorySelectedSlot, tapped);
+                            inventorySelectedSlot = -1;
+                        }
                         InventoryScreen::show(*inventory, selectedSlot, inventorySelectedSlot);
                     }
                 }
@@ -1823,6 +2357,9 @@ Weather::load();
             invTapWasTouching = touching;
         }
 
+        static int furnacePullInv = -1, furnacePullSlot = -1;   // 1.2: L/R pull from the furnace (see the tap below)
+        static const FurnaceData* furnacePullFurnace = nullptr;
+        if (!furnaceOpen) furnacePullInv = -1;
 	if (furnaceOpen) {
             // Si el horno abierto fue destruido con el menú abierto, se cierra el menú
             if (!openFurnace || !openFurnace->used) {
@@ -1841,19 +2378,37 @@ Weather::load();
                     CraftingScreen::showFurnaceTop(furnaceLitOpen, openFurnace, furnaceSelectedSlot);
                 }
 
+                // 1.2: L/R pull, as in the chest: the inventory slot that just received part of the ingredient / fuel slot keeps
+                // taking from it on repeated L/R taps; any other tap, slot, furnace or closing the menu resets it
                 static bool furnaceTapWasTouching = false;
                 if (touching && !furnaceTapWasTouching) {
                     int tapped = InventoryScreen::getTouchedSlot(touchXY.px, touchXY.py);
-                    if (tapped != -1 && tapped < Inventory::ARMOR_BASE &&
-                        Furnace::transferWithInventory(*inventory, tapped, *openFurnace, furnaceSelectedSlot)) {
-                        CraftingScreen::showFurnaceTop(furnaceLitOpen, openFurnace, furnaceSelectedSlot);
-                        InventoryScreen::show(*inventory, selectedSlot, -1);
+                    const int split = (keys_held & KEY_L) ? 1 : (keys_held & KEY_R) ? 2 : 0;   // 1.2: L one, R half
+                    bool pulled = false;
+                    if (tapped != -1 && tapped < Inventory::ARMOR_BASE) {
+                        const FurnaceSlot& fs = openFurnace->slot[furnaceSelectedSlot];
+                        const bool pull = split && tapped == furnacePullInv && furnaceSelectedSlot == furnacePullSlot &&
+                                          openFurnace == furnacePullFurnace;
+                        const bool fromFurnace = !fs.empty && (inventory->isSlotEmpty(tapped) ||
+                                                               (pull && inventory->getSlotType(tapped) == fs.type));
+                        if (Furnace::transferWithInventory(*inventory, tapped, *openFurnace, furnaceSelectedSlot, split, pull)) {
+                            pulled = split && fromFurnace && !openFurnace->slot[furnaceSelectedSlot].empty;
+                            CraftingScreen::showFurnaceTop(furnaceLitOpen, openFurnace, furnaceSelectedSlot);
+                            InventoryScreen::show(*inventory, selectedSlot, -1);
+                        }
                     }
+                    if (pulled) { furnacePullInv = tapped; furnacePullSlot = furnaceSelectedSlot; furnacePullFurnace = openFurnace; }
+                    else furnacePullInv = -1;
                 }
                 furnaceTapWasTouching = touching;
             }
         }
 
+	// 1.2: L/R pull from the chest: the inventory slot and chest slot of the last L/R move chest -> inventory. Tapping that inventory
+        // slot again with L/R (same chest slot selected) keeps taking from the chest; any other tap, slot or a closed chest resets it
+        static int chestPullInv = -1;
+        static const ChestSlot* chestPullSlot = nullptr;
+        if (!chestOpen) { chestPullInv = -1; chestPullSlot = nullptr; }
 	if (chestOpen) {
             // Si el cofre abierto (o su pareja) se rompió con el menú abierto, el menú se cierra
             bool intact = true;
@@ -1870,20 +2425,32 @@ Weather::load();
                 const int total = chestView.dispenser ? 9 : chestView.rows * 9;
                 int prevSlot = chestSelectedSlot;
                 const int cols = chestView.dispenser ? 3 : 9;   // el dispensador es una cuadricula de 3 x 3
-                if ((keys_down & KEY_LEFT)  && chestSelectedSlot % cols > 0)          chestSelectedSlot--;
-                if ((keys_down & KEY_RIGHT) && chestSelectedSlot % cols < cols - 1)   chestSelectedSlot++;
-                if ((keys_down & KEY_UP)    && chestSelectedSlot >= cols)             chestSelectedSlot -= cols;
-                if ((keys_down & KEY_DOWN)  && chestSelectedSlot + cols < total)      chestSelectedSlot += cols;
+                // 1.2: held keys repeat (navDown), and past an edge the selection wraps to the other side of the row / column
+                const int rows = total / cols;
+                if (navDown & KEY_LEFT)  chestSelectedSlot = chestSelectedSlot % cols > 0 ? chestSelectedSlot - 1 : chestSelectedSlot + cols - 1;
+                if (navDown & KEY_RIGHT) chestSelectedSlot = chestSelectedSlot % cols < cols - 1 ? chestSelectedSlot + 1 : chestSelectedSlot - (cols - 1);
+                if (navDown & KEY_UP)    chestSelectedSlot = chestSelectedSlot >= cols ? chestSelectedSlot - cols : chestSelectedSlot + (rows - 1) * cols;
+                if (navDown & KEY_DOWN)  chestSelectedSlot = chestSelectedSlot + cols < total ? chestSelectedSlot + cols : chestSelectedSlot % cols;
                 if (chestSelectedSlot != prevSlot) CraftingScreen::showChestTop(chestView, chestSelectedSlot);
 
                 static bool chestTapWasTouching = false;
                 if (touching && !chestTapWasTouching) {
                     int tapped = InventoryScreen::getTouchedSlot(touchXY.px, touchXY.py);
                     ChestSlot* cs = chestView.slotAt(chestSelectedSlot);
-                    if (tapped != -1 && tapped < Inventory::ARMOR_BASE && cs && ChestStore::transferWithInventory(*inventory, tapped, *cs)) {
-                        CraftingScreen::showChestTop(chestView, chestSelectedSlot);
-                        InventoryScreen::show(*inventory, selectedSlot, -1);
+                    const int split = (keys_held & KEY_L) ? 1 : (keys_held & KEY_R) ? 2 : 0;   // 1.2: L one, R half
+                    bool pulled = false;
+                    if (tapped != -1 && tapped < Inventory::ARMOR_BASE && cs) {
+                        const bool pull = split && tapped == chestPullInv && cs == chestPullSlot;
+                        const bool fromChest = cs->count > 0 && (inventory->isSlotEmpty(tapped) ||
+                                                                 (pull && inventory->getSlotType(tapped) == (BlockType)cs->type));   // what this tap will do
+                        if (ChestStore::transferWithInventory(*inventory, tapped, *cs, split, pull)) {
+                            pulled = split && fromChest && cs->count > 0;   // something left to keep pulling
+                            CraftingScreen::showChestTop(chestView, chestSelectedSlot);
+                            InventoryScreen::show(*inventory, selectedSlot, -1);
+                        }
                     }
+                    if (pulled) { chestPullInv = tapped; chestPullSlot = cs; }
+                    else { chestPullInv = -1; chestPullSlot = nullptr; }
                 }
                 chestTapWasTouching = touching;
             }
@@ -1966,6 +2533,7 @@ Weather::load();
             deathZoom = tan35 / tanf(atanf(tan35) / f);
         } // EntityRenderer.hurtCameraEffect
 
+        float tpCamDist = 0.0f;   // 1.2: how far behind the eyes the third-person camera is (for the view culling of the terrain)
         if (USE_WORLD_VIEW_BOBBING) {
             player->applyCamera(partialTick, 0.0f); // mantiene lo que Player calcula internamente
             float rx, ry, rz;
@@ -1989,7 +2557,10 @@ Weather::load();
                     glTranslatef(-deathCamX, -deathCamY, -deathCamZ);
                 } else {
                 HandAnimations::applyWorldViewBobbing(partialTick);
-                if (thirdPerson) glTranslatef(0.0f, 0.0f, -player->thirdPersonDistance(*chunkManager, rx, ry - player->getEyeDrop(partialTick), rz));   // la camara se aleja detras de los ojos
+                if (thirdPerson) {   // la camara se aleja detras de los ojos
+                    tpCamDist = player->thirdPersonDistance(*chunkManager, rx, ry - player->getEyeDrop(partialTick), rz);
+                    glTranslatef(0.0f, 0.0f, -tpCamDist);
+                }
                 glRotatef(-player->pitch, 1.0f, 0.0f, 0.0f);
                 glRotatef(-player->yaw, 0.0f, 1.0f, 0.0f);
                 glTranslatef(-rx, -(ry - player->getEyeDrop(partialTick)), -rz);
@@ -2013,6 +2584,7 @@ Weather::load();
         int boatTarget = -1;   // el bote apuntado
         int cartTarget = -1;   // la vagoneta apuntada (si esta mas cerca que el bloque y que la oveja)
         int paintTarget = -1;  // el cuadro apuntado
+        bool remoteTarget = false;   // 1.2: the other player of a local multiplayer game (PvP)
         if (!uiBlocking) {
             float blockDist = 1.0e9f;
             if (hit.hit) {
@@ -2034,6 +2606,13 @@ Weather::load();
             paintTarget = PaintingManager::pick(player->x, eyeCastY, player->z, dirX, dirY, dirZ, 3.0f, paintDist);
             if (paintTarget >= 0 && (paintDist >= blockDist || (sheepTarget >= 0 && paintDist >= sheepDist) || (cartTarget >= 0 && paintDist >= cartDist) || (boatTarget >= 0 && paintDist >= boatDist))) paintTarget = -1;
             else if (paintTarget >= 0) { sheepTarget = -1; cartTarget = -1; boatTarget = -1; }
+            float remoteDist = 0.0f;   // 1.2: the other player, if nearer than everything above (reach 3, as the mobs)
+            if (Mp::pickRemote(player->x, eyeCastY, player->z, dirX, dirY, dirZ, 3.0f, remoteDist) && remoteDist < blockDist &&
+                (sheepTarget < 0 || remoteDist < sheepDist) && (cartTarget < 0 || remoteDist < cartDist) && (boatTarget < 0 || remoteDist < boatDist) &&
+                (paintTarget < 0 || remoteDist < paintDist)) {
+                remoteTarget = true;
+                sheepTarget = -1; cartTarget = -1; boatTarget = -1; paintTarget = -1;
+            }
         }
 
         // 1.1.1: MCPE Touch: the touch zone's breaking and taps become presses of the break and place keys, on two bits no button uses.
@@ -2044,7 +2623,7 @@ Weather::load();
             const McpeTouch::State& mt = McpeTouch::s();
             if (mt.breakDown) keys_down |= MCPE_BREAK;
             if (mt.breakHeld) keys_held |= MCPE_BREAK;
-            if (mt.tap) keys_down |= (sheepTarget >= 0 || paintTarget >= 0) ? MCPE_BREAK : MCPE_PLACE;
+            if (mt.tap) keys_down |= (sheepTarget >= 0 || paintTarget >= 0 || remoteTarget) ? MCPE_BREAK : MCPE_PLACE;
         }
 
         // PlayerController.clickBlock -> World.onBlockHit: al hacer clic sobre un bloque, el fuego que hay delante de esa cara se apaga
@@ -2058,10 +2637,19 @@ Weather::load();
         u32 breakKey = Controls::key(Controls::BREAK) | MCPE_BREAK;
         u32 placeKey = Controls::key(Controls::PLACE) | MCPE_PLACE;
 
-        bool breakHeld = !uiBlocking && ((keys_held & breakKey) != 0) && sheepTarget < 0 && cartTarget < 0 && boatTarget < 0 && paintTarget < 0;   // apuntando a una oveja o una vagoneta no se pica el bloque de atrás
+        bool breakHeld = !uiBlocking && ((keys_held & breakKey) != 0) && sheepTarget < 0 && cartTarget < 0 && boatTarget < 0 && paintTarget < 0 && !remoteTarget;   // apuntando a una oveja o una vagoneta no se pica el bloque de atrás
 	if (!uiBlocking && (keys_down & breakKey)) {
-            HandAnimations::onAttackPressed(hit.hit || sheepTarget >= 0 || cartTarget >= 0 || boatTarget >= 0 || paintTarget >= 0);
-            if (paintTarget >= 0) {
+            HandAnimations::onAttackPressed(hit.hit || sheepTarget >= 0 || cartTarget >= 0 || boatTarget >= 0 || paintTarget >= 0 || remoteTarget);
+            if (remoteTarget) {
+                // 1.2: PvP (EntityPlayer.attackTargetEntityWithCurrentItem against an EntityPlayer): the damage of the held item, applied by the
+                // other console (its invulnerability, armor and knock-back); the tool wears as on any entity
+                const BlockType held = inventory->isSlotEmpty(selectedSlot) ? BlockType::AIR : inventory->getSlotType(selectedSlot);
+                Mp::hitRemote(getDamageVsEntity(held), player->x, player->z);
+                if (isTool(held) && !isHoeTool(held)) {
+                    if (!pseudoCreativeOn()) inventory->reduceDurability(selectedSlot, isSword(held) ? 1 : 2);
+                    if (consoleVisible) { consoleDemoInit(); } else { HotbarIcons::render(*inventory, selectedSlot); }
+                }
+            } else if (paintTarget >= 0) {
                 // EntityPainting.attackEntityFrom: cualquier golpe lo suelta como objeto; la herramienta se gasta como al golpear a cualquier entidad
                 const BlockType held = inventory->isSlotEmpty(selectedSlot) ? BlockType::AIR : inventory->getSlotType(selectedSlot);
                 PaintingManager::attack(paintTarget);
@@ -2072,7 +2660,8 @@ Weather::load();
             } else if (sheepTarget >= 0) {
                 // EntityPlayer.attackTargetEntityWithCurrentItem: daño según lo que lleva en la mano; ItemSword gasta 1 de durabilidad por golpe y las demás herramientas 2
                 const BlockType held = inventory->isSlotEmpty(selectedSlot) ? BlockType::AIR : inventory->getSlotType(selectedSlot);
-                SheepManager::attack(sheepTarget, getDamageVsEntity(held), player->x, player->z);
+                if (Mp::isGuest()) Mp::hitMob(sheepTarget, getDamageVsEntity(held), player->x, player->z);   // 1.2: the host's mob
+                else SheepManager::attack(sheepTarget, getDamageVsEntity(held), player->x, player->z);
                 if (isTool(held) && !isHoeTool(held)) {   // la azada (ItemHoe) no gasta al golpear
                     if (!pseudoCreativeOn()) inventory->reduceDurability(selectedSlot, isSword(held) ? 1 : 2);
                     if (consoleVisible) { consoleDemoInit(); } else { HotbarIcons::render(*inventory, selectedSlot); }
@@ -2197,7 +2786,11 @@ Weather::load();
         }
 
         // EntitySheep.interact: tijeras en la mano sobre una oveja con lana = esquilarla (2 a 4 lanas, gasta 1 de durabilidad). Apuntando a una oveja no se coloca nada.
-        if (!uiBlocking && (keys_down & placeKey) && sheepTarget >= 0) {
+        if (!uiBlocking && (keys_down & placeKey) && sheepTarget >= 0 && Mp::isGuest()) {   // 1.2: the host does it on its mob
+            if (!AnimalManager::isRiding() && !MinecartManager::isRiding() && !BoatManager::isRiding() && SheepManager::mount(sheepTarget)) player->setSneak(false);   // a saddled pig: rides its puppet
+            else Mp::useMob(sheepTarget, inventory->isSlotEmpty(selectedSlot) ? 0 : (int)inventory->getSlotType(selectedSlot), selectedSlot);
+        }
+        if (!uiBlocking && (keys_down & placeKey) && sheepTarget >= 0 && !Mp::isGuest()) {
             const BlockType held = inventory->isSlotEmpty(selectedSlot) ? BlockType::AIR : inventory->getSlotType(selectedSlot);
             // EntityPig.interact: un cerdo con silla te sube; si no, ItemSaddle.saddleEntity: la silla en la mano ensilla al cerdo (gasta 1)
             if (!AnimalManager::isRiding() && SheepManager::mount(sheepTarget)) {
@@ -2300,6 +2893,7 @@ Weather::load();
                     openFurnace = Furnace::findOrCreate(fgx, fgy, fgz);
                     if (openFurnace) {
                         furnaceOpen = true;
+                        if (Mp::isGuest()) Mp::furnaceOpened(fgx, fgy, fgz);   // 1.2: the host's contents and progress
                         furnaceLitOpen = furnaceIsLit(fType);
                         furnaceSelectedSlot = Furnace::SLOT_INGREDIENT;
                         furnaceLastLeftSlot = Furnace::SLOT_INGREDIENT;
@@ -2527,7 +3121,15 @@ Weather::load();
         if (framesSinceRender >= 6) shouldRender = true;
         if (shouldRender) framesSinceRender = 0;
 
-        if (!paused) gameTimeTicks = (gameTimeTicks + (u32)elapsedFrames) % CYCLE_TICKS;
+        if (!paused || Mp::active()) gameTimeTicks = (gameTimeTicks + (u32)elapsedFrames) % CYCLE_TICKS;
+        {   // 1.2: the guest follows the host's clock
+            u32 ht;
+            if (Mp::hostTime(ht)) {
+                ht %= CYCLE_TICKS;
+                const int d = (int)ht - (int)gameTimeTicks;
+                if (d > 10 || d < -10) gameTimeTicks = ht;
+            }
+        }
         int skylightStep = computeSkylightSubtract(gameTimeTicks);
         if (skylightStep != lastSkylightStep) {
             lastSkylightStep = skylightStep;
@@ -2548,13 +3150,30 @@ Weather::load();
             if (skyR > 31) skyR = 31; if (skyG > 31) skyG = 31; if (skyB > 31) skyB = 31;
             if (rn > 0.0f) { skyB = skyB * 3 / 4 + (int)(skyG * 1 / 4); skyG = skyG * 9 / 10; }
         }
-        glClearColor(skyR, skyG, skyB, 31);
+        glClearColor(skyR, skyG, skyB, (inventoryOpen && !furnaceOpen && !chestOpen && !craftingOpen && InventoryTop::shown()) ? 0 : 31);   // 1.2: the 3D engine reads it on every displayed frame: transparent behind the inventory player
         glFogColor(skyR, skyG, skyB, 31);
 
 	// 1.1: a pumpkin in the helmet slot (SlotArmor): the block on the head in third person, the blur in first person (GuiIngame)
 	const bool pumpkinOnHead = !inventory->isSlotEmpty(Inventory::ARMOR_BASE) && inventory->getSlotType(Inventory::ARMOR_BASE) == BlockType::PUMPKIN;
 	bool pumpkinBlurDrawn = false;
-	if (shouldRender) {
+	// 1.2: inventory open: the top screen shows only the player (MCPE ArmorScreen) over the dirt; the world is not drawn meanwhile
+	if (!inventoryOpen || furnaceOpen || chestOpen || craftingOpen) InventoryTop::hide();   // the FPS & Coords layer may set the same mode later
+	const bool invModelTop = shouldRender && inventoryOpen && !furnaceOpen && !chestOpen && !craftingOpen && InventoryTop::shown();
+	if (invModelTop) {
+            InventoryTop::setLabel(invTopLabel(*inventory, inventorySelectedSlot, selectedSlot));
+            glClearColor(0, 0, 0, 0);   // alpha 0: the bitmap behind shows where the player is not
+            glDisable(GL_FOG);
+            signed char armorMats[4];
+            for (int a = 0; a < 4; a++) {
+                const int as = Inventory::ARMOR_BASE + a;
+                armorMats[a] = (!inventory->isSlotEmpty(as) && isArmor(inventory->getSlotType(as))) ? (signed char)armorMaterial(inventory->getSlotType(as)) : (signed char)-1;
+            }
+            if (pumpkinOnHead) armorMats[0] = SteveModel::PUMPKIN_HEAD;
+            SteveModel::drawGui(128.0f, InventoryTop::MODEL_FEET_Y, InventoryTop::MODEL_SCALE, (float)s_invModelFrames * (1.0f / 60.0f),
+                                inventory->isSlotEmpty(selectedSlot) ? BlockType::AIR : inventory->getSlotType(selectedSlot), armorMats);
+            glFlush(0);
+            InventoryTop::frameQueued();
+	} else if (shouldRender) {
             // La mano va PRIMERO — así nunca se pierde aunque el terreno
             // sature el presupuesto de polígonos del frame (la GPU descarta
             // en silencio lo que venga DESPUÉS del límite, no lo que ya se mandó).
@@ -2571,6 +3190,7 @@ Weather::load();
             }
 
             HealthHud::draw(healthState, healthState.armorPoints, hudHeadInWater);   // barra de armadura sobre los corazones
+            ChatLog::drawBackgrounds();   // 1.2: the half-transparent strips behind the multiplayer chat lines (their text is on the 2D layer)
 
             // GuiIngame.renderPumpkinBlur (in front of the hand, under the HUD). 1.1.1: sent before the world, like the hand and the HUD,
             // so it is never among the polygons the GPU drops when the terrain fills its memory (it flickered). It writes depth
@@ -2636,6 +3256,20 @@ Weather::load();
                                  MinecartManager::isRiding() || BoatManager::isRiding() || AnimalManager::isRiding(),
                                  sleeping ? bedDir : -1, armorMats);
             }
+            for (int ri = 0, rn = Mp::remoteCount(); ri < rn; ri++) {   // 1.2: the other player(s) of a local multiplayer game (drawn with this console's skin, as cracked Minecraft); 1.3: up to 3
+                Mp::Remote rp;
+                int rkey = 1;
+                if (Mp::remoteAt(ri, rp, rkey, true) && !rp.dead) {   // 1.2: smoothed (a lost or late frame does not make it jump)
+                    const float rFeet = rp.y - (rp.sleepDir >= 0 ? 0.2f : 1.62f);   // in a bed its eyes are 0.2 above the "feet" (as this player's own model)
+                    SteveModel::useSlot(rkey);
+                    SteveModel::draw(rp.x, rFeet, rp.z, rp.yaw, rp.pitch, partialTick, rp.swing,
+                                     HandAnimations::lightLevelAt(*chunkManager, rp.x, rp.y - (rp.sleepDir >= 0 ? 0.0f : 0.432f), rp.z), rp.hurt, 0, rp.sneaking,
+                                     (BlockType)rp.held, rp.riding, rp.sleepDir, rp.armor);
+                    SteveModel::useSlot(0);
+                    // the name above the head (RenderPlayer.renderName: 0.5 above the 1.8 high box; a sneaking player's is lower and fainter; lying in a bed, above the bed)
+                    NameTag::draw(rp.name, rp.x, rFeet + (rp.sleepDir >= 0 ? 0.9f : rp.sneaking ? 2.05f : 2.3f), rp.z, player->yaw, player->pitch, rp.sneaking);
+                }
+            }
 
             // 1.1: the mobs, minecarts and boats also go BEFORE the terrain: with many chunks (dsi, max, stretched LOD walls) the GPU's vertex
             // limit was reached by the terrain and they flickered or vanished. MobCull stops drawing them past a share of the limit, so the
@@ -2650,6 +3284,13 @@ Weather::load();
             for (int i = 0; i < MAX_DROPPED_ITEMS; i++) {
                 if (GFX_VERTEX_RAM_USAGE > MobCull::VERT_CAP || GFX_POLYGON_RAM_USAGE > MobCull::POLY_CAP) break;
                 droppedItems[i].draw(player->x, player->y, player->z, player->yaw, partialTick);
+            }
+            Mp::drawItems(player->x, player->y, player->z, player->yaw, partialTick);   // 1.2: guest: the host's items
+            {   // 1.2: the view cones start at the real camera: in third person it is up to 4 blocks behind the player, and the chunks under
+                // and beside the player (flying, looking down) were culled as if seen from the player (holes near, far terrain drawn).
+                // One block more of margin for the view bobbing and the eye height.
+                const float back = tpCamDist + 1.0f;
+                Chunk::setCullCamera(player->x - lookDirX * back, player->y - lookDirY * back, player->z - lookDirZ * back);
             }
             { PROF(Prof::DRAW_ALL); chunkManager->drawAll(player->x, player->y, player->z, lookDirX, lookDirY, lookDirZ); }
             const u32 entsStartTicks = Prof::now();   // lo que se dibuja despues del terreno (mobs, objetos, particulas, clima, HUD...)
@@ -2817,6 +3458,7 @@ Weather::load();
                 iprintf("XYZ %d %d %d\n", cx, (int)floorf(player->y - 1.62f + 1.5f), cz);
                 if (currentDimension == -1) iprintf("Overworld: %d %d\n", cx * 8, cz * 8);
                 else iprintf("Nether: %d %d\n", (int)floorf(player->x / 8.0f), (int)floorf(player->z / 8.0f));
+                if (Mp::active()) { char mpl[48]; Mp::debugLine(mpl, sizeof(mpl)); iprintf("%s\n", mpl); }   // 1.2
                 iprintf("Seed %u  terrain gen %d", chunkManager->getSeed(), WorldConfig::terrainGen());   // la ultima linea, sin salto; gen 0 = original, 1 = sin mesetas
             }
         }
@@ -2825,7 +3467,7 @@ Weather::load();
             // 1.1: wait for the next vblank only when the game is on time: if this iteration already overran the vblank period, or a 20 Hz tick
             // will still be late after this iteration's tick, go on at once (the pacing at the start of the loop counts the real time).
             const u32 work = Prof::now() - frameStartTicks;
-            const bool skipWait = (work >= FRAME_TICKS || frameCounter >= 6) && s_reveal3D != 2;
+            const bool skipWait = (work >= FRAME_TICKS || frameCounter >= 6) && s_reveal3D != 2 && !InventoryTop::revealPending();
             if (shouldRender) {
                 // After glFlush the geometry engine holds this frame's lists until the vblank: the RAM counters are its real totals (max 2048 / 6144)
                 s_dbgDraws++; s_statDraws++;
@@ -2839,6 +3481,9 @@ Weather::load();
                     const u32 interval = s_lastDrawT ? nowT - s_lastDrawT : 0;
                     s_lastDrawT = nowT;
                     Chunk::adaptDetail(polys, verts, interval, Options::get().renderQuality == 1);
+                    // 1.2: the fog follows the far edge / draw distance (in whole half blocks, so it is not rewritten every frame)
+                    const float fogWant = Chunk::fogDistance(), fogNow = Renderer::fogDistance();
+                    if (fogWant > fogNow + 0.5f || fogWant < fogNow - 0.5f) Renderer::setFogDistance(fogWant);
                 }
                 if (polys > s_dbgPolyPeak) s_dbgPolyPeak = polys;
                 if (verts > s_dbgVertPeak) s_dbgVertPeak = verts;
@@ -2846,9 +3491,17 @@ Weather::load();
             if (!skipWait) {
                 swiWaitForVBlank();
                 if (s_reveal3D == 2) { videoSetMode(MODE_0_3D); s_reveal3D = 0; }   // 1.1: in the vblank, so the first 3D frame is the new image
-                if (!paused) TextureAnim::onVBlank(); // al empezar el VBlank el 3D no dibuja: se puede escribir en la VRAM de texturas (en pausa, fuego y portal quietos)
+                InventoryTop::onVBlank();             // 1.2: same for the inventory's player
+                if (!paused || Mp::active()) TextureAnim::onVBlank(); // al empezar el VBlank el 3D no dibuja: se puede escribir en la VRAM de texturas (en pausa, fuego y portal quietos)
                 MapTexture::onVBlank();               // 1.1: the held map's texture (allocated / refreshed only while a map is in the hand)
                 PumpkinBlur::onVBlank();              // 1.1: the pumpkin blur's texture (only while a pumpkin is worn in first person)
+            } else if ((!paused || Mp::active()) && TextureAnim::overdue()) {
+                // 1.2: catching up (generation, a new dimension): no vblank wait, so fire and portal stood still until the world was ready.
+                // When the vblank is here or less than ~2.5 ms away (line 170+), the frame step is done in it; the 3D engine starts the
+                // next image only at line ~215, so lines 192..201 are as safe as right after swiWaitForVBlank.
+                while (REG_VCOUNT >= 170 && REG_VCOUNT < 192) {}
+                const int vc = REG_VCOUNT;
+                if (vc >= 192 && vc < 202) TextureAnim::catchUp();
             }
         }
 
@@ -2863,16 +3516,45 @@ Weather::load();
             // Fuera del portal baja de a 0,05. La bandera la fija el tick anterior (Entity.setInPortal).
             {
                 bool travelNow = false;
+                const bool mpPair = Mp::isGuest() || Mp::guestPresent();   // 1.2 phase 6: two players travel together
                 if (inPortalFlag) {
                     timeInPortal += 0.0125f;
-                    if (timeInPortal >= 1.0f) { timeInPortal = 1.0f; timeUntilPortal = 10; travelNow = true; }
+                    if (timeInPortal >= 1.0f) {
+                        timeInPortal = 1.0f;
+                        if (mpPair) mpPortalReady = true;   // waits in the portal (invulnerable) for the other player
+                        else { timeUntilPortal = 10; travelNow = true; }
+                    }
                     inPortalFlag = false;
                 } else {
+                    mpPortalReady = false;   // walked out: cancelled
                     if (timeInPortal > 0.0f) timeInPortal -= 0.05f;
                     if (timeInPortal < 0.0f) timeInPortal = 0.0f;
                 }
                 if (timeUntilPortal > 0) --timeUntilPortal;
-                if (travelNow) { changeDimension(); continue; }
+                if (mpPortalReady && !healthState.dead) {
+                    Mp::Partner pt;
+                    const bool hasPt = Mp::partner(pt);
+                    const bool sameDim = hasPt && pt.dim == currentDimension;
+                    if (Mp::isHost()) {
+                        bool together = sameDim && !pt.dead && pt.portalReady;
+                        bool alone = !sameDim || (currentDimension == -1 && pt.dead);   // out of the Nether while the guest is dead there
+                        if (Mp::multi()) {   // 1.3: every living guest here waits in a portal; alone when none is alive here (out of the Nether: the dead stay)
+                            const Mp::Others o = Mp::othersIn(currentDimension);
+                            together = o.alive > 0 && o.ready == o.alive;
+                            alone = o.alive == 0 && (currentDimension == -1 || o.dead == 0);
+                        }
+                        if (together || alone) {
+                            if (together) Mp::sendTravel(currentDimension == -1 ? 0 : -1);
+                            timeUntilPortal = 10; travelNow = true;
+                        }
+                    } else if (hasPt && (pt.dim != currentDimension ||
+                                         (currentDimension == -1 && pt.dead && (!Mp::multi() || Mp::othersIn(-1).alive == 0)))) {   // 1.3: and nobody else alive there
+                        // the guest goes alone: to where the host already is, or out of the Nether while the host is dead there
+                        mpFollowHost = pt.dim != currentDimension && !pt.dead;
+                        timeUntilPortal = 10; travelNow = true;
+                    }
+                }
+                if (travelNow) { mpPortalReady = false; changeDimension(); continue; }
             }
 
             // EntityPlayer.onUpdate + World.tick: dormido el contador sube hasta 100; sin cama o de dia te levantas; con todos dormidos del todo la noche pasa.
@@ -2883,7 +3565,7 @@ Weather::load();
                     wakeUp(true, false);                                           // isInBed: la cama ya no esta
                 } else if (computeSkylightSubtract(gameTimeTicks) < 4) {
                     wakeUp(false, true);                                           // isDaytime: amanecio
-                } else if (sleepTimer >= Sleeping::FULL_ASLEEP) {
+                } else if (sleepTimer >= Sleeping::FULL_ASLEEP && !Mp::isGuest() && Mp::allAsleep()) {   // 1.2: with a guest, both asleep; the guest wakes with the host's day
                     int offX, offZ;
                     Partial::bedOffset(bedDir, offX, offZ);
                     // World.tick: performSleepSpawning only with hostile mobs on (difficultySetting >= 1): no nightmares in peaceful
@@ -2899,7 +3581,11 @@ Weather::load();
                 if (++sleepTimer >= Sleeping::FADE_END) sleepTimer = 0;
             }
 
-            { PROFSTEP("t player"); if (!MinecartManager::isRiding() && !BoatManager::isRiding() && !AnimalManager::isRiding() && !sleeping) player->physicsTick(keysForPhysics, *chunkManager, autoJumpEnabled); }   // en una vagoneta el jugador va sentado y en la cama tendido: no se mueve solo
+            { PROFSTEP("t player"); if (!MinecartManager::isRiding() && !BoatManager::isRiding() && !AnimalManager::isRiding() && !sleeping) {
+                const float tox = player->x, toz = player->z;
+                player->physicsTick(keysForPhysics, *chunkManager, autoJumpEnabled);
+                if (!Mp::tetherAllows(tox, toz, player->x, player->z)) player->pullBackXZ(tox, toz);   // 1.2: the players stay within Mp::TETHER blocks
+            } }   // en una vagoneta el jugador va sentado y en la cama tendido: no se mueve solo
             Sound::init();
             healthState.isPlayer = true; healthState.difficulty = Options::get().difficulty;   // el daño depende de la dificultad
             Sound::setListener(player->x, player->y, player->z, player->yaw);
@@ -2921,9 +3607,11 @@ Weather::load();
             } else {
                 tramplePrevValid = false;
             }
+            if (!Mp::isGuest()) {   // 1.2: the host runs the world; the guest gets what it changes as block events
             { PROFSTEP("t liquids"); chunkManager->tickLiquids(); } // agua y lava: un tick del mundo por cada tick del juego
             { PROFSTEP("t redstone"); Redstone::tick(*chunkManager); } // redstone: ticks programados y placas de presion
             { PROFSTEP("t pistons"); Pistons::tick(*chunkManager); }  // bloques empujados por pistones
+            }
             if (player->isOnGround() && !player->isSneaking() && (player->getTickMoveX() != 0.0f || player->getTickMoveZ() != 0.0f)) {
                 // Entity.moveEntity -> BlockRedstoneOre.onEntityWalking: la mena que se pisa se enciende
                 const int ogx = (int)floorf(player->x + 4.0f), ogz = (int)floorf(player->z + 4.0f);
@@ -2948,21 +3636,21 @@ Weather::load();
                 AnimItems::tick(player->x, player->z, player->yaw, worldSpawnX, worldSpawnZ, computeCelestialAngle(gameTimeTicks));
                 // clima: lluvia/nieve/tormenta (solo en la superficie); el rayo daña al jugador a menos de 3 bloques (EntityLightningBolt -> onStruckByLightning: 5 de daño y fuego)
                 Clouds::tick();
-                { PROFSTEP("t weather"); Weather::tick(*chunkManager, player->x, player->y, player->z, currentDimension == 0); }
+                { PROFSTEP("t weather"); Weather::tick(*chunkManager, player->x, player->y, player->z, currentDimension == 0); }   // 1.2: on the guest it shows the host's weather (Weather::setRemote)
                 { PROFSTEP("t particles"); Particles::tick(*chunkManager, player->x, player->y, player->z); }
                 healthState.isPlayer = true; healthState.difficulty = Options::get().difficulty;
-                HostileManager::setPeaceful(Options::get().difficulty == 0);   // pacifico: sin monstruos
+                HostileManager::setPeaceful(Options::get().difficulty == 0 || Mp::isGuest());   // pacifico: sin monstruos (1.2: the guest has none of its own; the host's come with phase 5)
                 if (Options::get().difficulty == 0 && !healthState.dead && healthState.health < Health::MAX_HEALTH) {   // EntityPlayer: en pacifico regenera 1 de vida por segundo
                     static int peacefulTimer = 0;
                     if (++peacefulTimer >= 20) { peacefulTimer = 0; Health::heal(healthState, 1); }
                 }
-                if (currentDimension == 0 && !healthState.dead) { PROFSTEP("t spawners"); Spawners::tick(*chunkManager, player->x, player->y, player->z); }   // generadores de monstruos de las mazmorras
+                if (currentDimension == 0 && !healthState.dead && !Mp::isGuest()) { PROFSTEP("t spawners"); Spawners::tick(*chunkManager, player->x, player->y, player->z); }   // generadores de monstruos de las mazmorras
                 {
                     float sx, sy, sz;
                     while (Weather::popStrike(sx, sy, sz)) {
                         const float ddx = player->x - sx, ddz = player->z - sz;
                         Sound::thunder(sx, sy, sz);
-                        SheepManager::lightning(sx, sy, sz);   // ovejas, animales (el cerdo se vuelve zombi cerdo) y hostiles cercanos
+                        if (!Mp::isGuest()) SheepManager::lightning(sx, sy, sz);   // ovejas, animales (el cerdo se vuelve zombi cerdo) y hostiles cercanos
                         if (!healthState.dead && ddx * ddx + ddz * ddz < 9.0f && player->y > sy - 3.0f) {
                             if (Health::attack(healthState, 5)) Sound::playerHurt();
                             if (healthState.fire <= 0) healthState.fire = 300;
@@ -2971,6 +3659,20 @@ Weather::load();
                 }
                 // ItemMap.onUpdate: el mapa de la mano se asigna (primera vez) y explora el terreno de alrededor
                 // 1.1: the minimap of the touch zone (when it is on, the map item stays blank: it is neither created nor explored)
+                {   // 1.2: the other players' arrows on the maps (coloured by player slot; nobody in single player)
+                    Maps::OtherPlayer mo[Maps::MAX_OTHERS];
+                    int mn = 0;
+                    if (Mp::active()) {
+                        const int rc = Mp::remoteCount();
+                        for (int ri = 0; ri < rc && mn < Maps::MAX_OTHERS; ri++) {
+                            Mp::Remote rp;
+                            int rkey;
+                            if (!Mp::remoteAt(ri, rp, rkey, false) || rp.dead) continue;
+                            mo[mn].x = rp.x; mo[mn].z = rp.z; mo[mn].yawDS = rp.yaw; mo[mn].slot = (u8)rp.slot; mn++;
+                        }
+                    }
+                    Maps::setPlayers(Mp::active() ? Mp::localSlot() : 0, mo, mn);
+                }
                 Minimap::tick(*chunkManager, player->x, player->z, player->yaw, currentDimension, HotbarIcons::screenIfShown());
                 if (!Options::get().minimap && !inventory->isSlotEmpty(selectedSlot) && inventory->getSlotType(selectedSlot) == BlockType::MAP && !healthState.dead) {
                     int mapId = inventory->getSlotDurability(selectedSlot);
@@ -3027,7 +3729,7 @@ Weather::load();
                 env.fallLanded = player->takeFallDistance();
                 // 1.1.2: Entity.isWet: in water, or rained on at floor(posX, posY, posZ) (the player's posY is the eyes)
                 env.wet = env.inWater || (currentDimension == 0 && Weather::canRainAtWorld(player->x, player->y, player->z));
-                healthState.enabled = !pseudoCreativeOn() && !Options::get().noDamage;   // el toggle de daño solo vale en pacifico; pseudo-creative: sin daño
+                healthState.enabled = !pseudoCreativeOn() && !Options::get().noDamage && !mpPortalReady;   // 1.2: invulnerable while waiting in a portal   // el toggle de daño solo vale en pacifico; pseudo-creative: sin daño
                 healthState.armorPoints = inventory->getTotalArmorValue();   // la armadura puesta reduce el daño (EntityPlayer.damageEntity)
                 static bool wasInWater = false;
                 if (env.inWater && !wasInWater) Sound::splash(player->x, player->y - 1.0f, player->z, 0.8f);
@@ -3077,13 +3779,63 @@ Weather::load();
 
             // Ovejas: movimiento, aparición y desaparición (SheepManager); lo que sueltan al morir pasa a ser ítems en el suelo
             SheepManager::setHeld(inventory->isSlotEmpty(selectedSlot) ? BlockType::AIR : inventory->getSlotType(selectedSlot));
-            { PROFSTEP(SheepManager::profLabel()); SheepManager::tick(*chunkManager, player->x, player->y, player->z, !healthState.dead); }
+            if (Mp::isGuest()) { PROFSTEP("t mobs"); MobSync::puppetTick(); AnimalManager::checkRider(); }   // 1.2: the host's mobs (puppets set from its snapshots)
+            else {
+                if (Mp::isHost()) {   // 1.2: the guest is a second target for the hostiles; the mobs it hit take the damage here
+                    for (int k = 0; k < 3; k++) {   // 1.3: every guest of a multi game (the 2-player mode: k = 0)
+                        Mp::Remote gr;
+                        const bool gv = Mp::guestAt(k, gr) && !gr.dead;
+                        HostileManager::setGuestAt(k, gv, gr.x, gr.y, gr.z);
+                    }
+                    int mi, md; float mfx, mfz;
+                    while (Mp::popMobHit(mi, md, mfx, mfz)) SheepManager::attack(mi, md, mfx, mfz);
+                    int ui, uh, us;
+                    while (Mp::popMobUse(ui, uh, us)) {   // the guest's saddle, shears, dye, bucket or wolf item on one of the mobs
+                        const BlockType uh2 = (BlockType)uh;
+                        int bits = 0;
+                        if (uh2 == BlockType::SADDLE && SheepManager::saddle(ui)) bits |= 1;
+                        if (uh2 == BlockType::SHEARS && SheepManager::shear(ui)) bits |= 2;
+                        { const int dd = dyeDamage(uh2); if (dd >= 0 && SheepManager::dye(ui, 15 - dd)) bits |= 4; }
+                        if (uh2 == BlockType::BUCKET && SheepManager::milk(ui)) bits |= 8;
+                        if (SheepManager::interact(ui, uh2) == 1) bits |= 16;
+                        if (bits) Mp::mobUseResult(us, uh, bits);
+                    }
+                }
+                for (int k = 0; k < 3; k++) {   // 1.2: the pig the guest of a local game rides (-1 otherwise); 1.3: each guest
+                    const int gr = Mp::guestRideAt(k);
+                    AnimalManager::setGuestRidingAt(k, gr >= SheepManager::ANIMAL_BASE && gr < SheepManager::HOSTILE_BASE ? gr - SheepManager::ANIMAL_BASE : -1);
+                }
+                {   // 1.2: with the host dead, the mobs spawn and despawn around its living guest
+                    float mcx = player->x, mcy = player->y, mcz = player->z;
+                    if (Mp::isHost() && healthState.dead) { Mp::Remote mr; if (Mp::remote(mr) && !mr.dead) { mcx = mr.x; mcy = mr.y; mcz = mr.z; } }
+                    PROFSTEP(SheepManager::profLabel()); SheepManager::tick(*chunkManager, mcx, mcy, mcz, !healthState.dead);
+                }
+                if (Mp::isHost()) {
+                    HostileManager::PlayerHit gh;
+                    while (HostileManager::popGuestHit(gh)) Mp::sendMobHitToGuestAt(gh.guest, gh.amount, gh.srcX, gh.srcZ, gh.explosion, gh.kx, gh.ky, gh.kz);
+                }
+            }
             if (!healthState.dead && !AnimalManager::isRiding()) {   // empuje mutuo con todos los mobs (Entity.applyEntityCollision): no se amontonan en el mismo punto
                 float pvx, pvz;
                 SheepManager::pushWithPlayer(player->x, player->y, player->z, pvx, pvz);
                 if (pvx != 0.0f || pvz != 0.0f) player->addVelocity(pvx, 0.0f, pvz);
             }
             // Golpes de los hostiles (puño del zombie, flecha, explosion): vida, invulnerabilidad y empuje del jugador (EntityLiving.attackEntityFrom + knockBack)
+            {   // 1.2: hits from the other player (PvP): not scaled by the difficulty, which only scales mobs' damage in Beta
+                Mp::Hit mh;
+                while (Mp::popHit(mh)) {   // 1.2: from the other player (PvP) or, on the guest, from the host's mobs
+                    if (pseudoCreativeOn() || Options::get().noDamage) continue;
+                    const bool newHit = !((float)healthState.heartsLife > (float)Health::HEARTS_HALVES_LIFE / 2.0f);
+                    const int diff = healthState.difficulty;
+                    if (!mh.mob) healthState.difficulty = 2;   // PvP: not scaled
+                    if (Health::attack(healthState, mh.damage)) {
+                        if (!mh.explosion) Sound::playerHurt();
+                        if (newHit && !mh.explosion) player->knockBack(mh.fromX, mh.fromZ);
+                        if (mh.explosion) player->addVelocity(mh.kx, mh.ky, mh.kz);
+                    }
+                    healthState.difficulty = diff;
+                }
+            }
             {
                 HostileManager::PlayerHit ph;
                 while (HostileManager::popPlayerHit(ph)) {
@@ -3211,16 +3963,60 @@ Weather::load();
                     SteveModel::tick(player->yaw, ridingNow ? 0.0f : player->getTickMoveX(), ridingNow ? 0.0f : player->getTickMoveZ(),
                                      HandAnimations::getSwingProgress(1.0f), player->isSneaking());
                 }
+                {   // 1.2: the other player's walking animation (its own SteveModel slot); 1.3: each of them
+                    static bool remoteSeen[4] = {};
+                    bool seenNow[4] = {};
+                    for (int ri = 0, rn = Mp::remoteCount(); ri < rn; ri++) {
+                        Mp::Remote rp;
+                        int rkey = 1;
+                        if (!Mp::remoteAt(ri, rp, rkey, false)) continue;
+                        float mdx, mdz;
+                        Mp::remoteMovedAt(ri, mdx, mdz);
+                        const int k = rkey & 3;
+                        SteveModel::useSlot(k);
+                        if (!remoteSeen[k]) SteveModel::reset(rp.yaw);
+                        if (rp.sleepDir >= 0 || rp.riding) mdx = mdz = 0.0f;   // still limbs in a bed or sitting (as this player's own model)
+                        SteveModel::tick(rp.yaw, mdx, mdz, 0.0f, rp.sneaking);
+                        SteveModel::useSlot(0);
+                        seenNow[k] = true;
+                    }
+                    for (int k = 0; k < 4; k++) remoteSeen[k] = seenNow[k];
+                }
             }
 
-            { PROFSTEP("t furnaces"); Furnace::tickAll(*chunkManager); }
+            if (!Mp::isGuest()) { PROFSTEP("t furnaces"); Furnace::tickAll(*chunkManager); }   // 1.2: the guest's come from the host
             if (furnaceOpen && openFurnace && openFurnace->dirty) {
                 furnaceLitOpen = openFurnace->burnTime > 0;
                 CraftingScreen::showFurnaceTop(furnaceLitOpen, openFurnace, furnaceSelectedSlot);
+                if (Mp::isGuest()) openFurnace->dirty = false;   // nothing ticks it here
             } else if (furnaceOpen && openFurnace && CraftingScreen::furnaceAnimStale(openFurnace)) {
                 CraftingScreen::updateFurnaceAnim(openFurnace);   // solo llama y flecha, sin redibujar la pantalla
             }
 
+            if (Mp::active()) {   // 1.2: items picked up from the host, mirrors' animation, containers broken by the guest
+                Mp::tickItems();
+                int gt, gc, gd;
+                bool gotSome = false;
+                while (Mp::popGive(gt, gc, gd)) {
+                    const BlockType t = (BlockType)gt;
+                    if (hasDurability(t)) {
+                        if (!inventory->addToolWithDurability(t, gd)) { for (int i = 0; i < MAX_DROPPED_ITEMS; i++) if (!droppedItems[i].isActive()) { droppedItems[i].spawn(player->x, player->y - 1.0f, player->z, t, true, 0, 0, 0, gd); break; } }
+                    } else {
+                        bool usedNewSlot;
+                        const int left = inventory->addItem(t, gc, usedNewSlot);
+                        if (left > 0) for (int i = 0; i < MAX_DROPPED_ITEMS; i++)   // did not fit: back to the ground (forwarded to the host)
+                            if (!droppedItems[i].isActive()) { droppedItems[i].spawn(player->x, player->y - 1.0f, player->z, t, true, 0, 0, 0, -1, left); break; }
+                    }
+                    gotSome = true;
+                }
+                if (gotSome) {
+                    if (inventoryOpen) InventoryScreen::show(*inventory, selectedSlot, inventorySelectedSlot);
+                    else if (craftingOpen) CraftingScreen::show(*inventory, craftingSelectedRecipe, craftingUsingTable);
+                    else if (consoleVisible) { consoleDemoInit(); } else { HotbarIcons::render(*inventory, selectedSlot); }
+                }
+                int bgx, bgy, bgz;
+                while (Mp::popContainerBreak(bgx, bgy, bgz)) spillContainerAt(bgx, bgy, bgz);
+            }
             { PROFSTEP("t items");
             for (int i = 0; i < MAX_DROPPED_ITEMS; i++) {
                 droppedItems[i].update(*chunkManager);
@@ -3335,7 +4131,9 @@ Weather::load();
                         const BlockType rec = Partial::jukeboxEject(*chunkManager, brokenGx, miningYi, brokenGz);
                         if (rec != BlockType::AIR) spillStack(rec, 1, -1, miningChunk->gridToWorldX(miningXi), miningChunk->gridToWorldY(miningYi) + 0.5f, miningChunk->gridToWorldZ(miningZi));
                     }
-                    if (isDispenserBlock(brokenType)) {   // BlockDispenser.onBlockRemoval: el contenido sale como objetos sueltos
+                    if (Mp::isGuest() && (isDispenserBlock(brokenType) || brokenType == BlockType::CHEST || isFurnaceBlock(brokenType))) {
+                        Mp::containerBroken(brokenGx, miningYi, brokenGz);   // 1.2: the host spills what it holds (the copy here may be old)
+                    } else if (isDispenserBlock(brokenType)) {   // BlockDispenser.onBlockRemoval: el contenido sale como objetos sueltos
                         ChestData* dd = ChestStore::find(brokenGx, miningYi, brokenGz);
                         if (dd) {
                             const float dbx = miningChunk->gridToWorldX(miningXi), dby = miningChunk->gridToWorldY(miningYi), dbz = miningChunk->gridToWorldZ(miningZi);
@@ -3346,7 +4144,7 @@ Weather::load();
                             ChestStore::remove(brokenGx, miningYi, brokenGz);
                         }
                     }
-		    if (brokenType == BlockType::CHEST) {
+		    if (brokenType == BlockType::CHEST && !Mp::isGuest()) {
                         int cgx = miningChunk->getChunkX() * WorldConfig::SIZE_X + miningXi;
                         int cgz = miningChunk->getChunkZ() * WorldConfig::SIZE_Z + miningZi;
                         ChestData* cd = ChestStore::find(cgx, miningYi, cgz);
@@ -3361,7 +4159,7 @@ Weather::load();
                             ChestStore::remove(cgx, miningYi, cgz);
                         }
                     }
-		    if (isFurnaceBlock(brokenType)) {
+		    if (isFurnaceBlock(brokenType) && !Mp::isGuest()) {   // 1.2: the guest's goes through Mp::containerBroken
                         int fgx = miningChunk->getChunkX() * WorldConfig::SIZE_X + miningXi;
                         int fgz = miningChunk->getChunkZ() * WorldConfig::SIZE_Z + miningZi;
                         FurnaceData* fd = Furnace::find(fgx, miningYi, fgz);
@@ -3536,6 +4334,7 @@ Weather::load();
             saveRequested = false;
             Prof::flushSpikes(); // muerto no se guarda: el mundo debe poder volver a antes de morir
             chunkManager->saveModifiedChunks();
+            bool saveOk = chunkManager->saveFailures == 0;   // 1.2: shown in the pause menu
 
             static WorldMetadata meta;
             meta.seed = chunkManager->getSeed();
@@ -3570,7 +4369,10 @@ Weather::load();
             char metaPath[80];
             WorldSave::getBaseFilePath("meta.dat", metaPath);
             meta.lastPlayed = (unsigned int)time(nullptr);   // 1.1: the date shown on the world list
-            WorldSave::saveMetadata(meta, metaPath);
+            const int chunkFails = chunkManager->saveFailures;   // 1.2: what failed, shown in the pause menu
+            int metaErr = 0;
+            const bool metaWritten = WorldSave::saveMetadata(meta, metaPath);
+            if (!metaWritten) { saveOk = false; metaErr = errno; }
 
             { // dimensión actual: dim.dat vive en la carpeta del mundo, no en la de la dimensión
                 char dimPath[80];
@@ -3608,6 +4410,28 @@ Weather::load();
 { char mmPath[80]; WorldSave::getActiveFilePath("minimap.dat", mmPath); Minimap::save(mmPath); }
 
             WorldSave::commitSession();
+            Mp::saveGuestData();   // 1.2: the guest's inventory (players/<name>.dat), after the folder got its final name
+            {   // 1.2: read meta.dat back: a card that moved in its slot fails here even when the writes seemed to work
+                static WorldMetadata check;
+                WorldSave::getBaseFilePath("meta.dat", metaPath);   // after commitSession: a new world's folder was just renamed
+                const bool readBack = WorldSave::loadMetadata(check, metaPath);
+                if (!readBack) saveOk = false;
+                if (!saveOk) {   // 1.2: which step failed (chunk files, meta.dat write with errno, meta.dat read back) and where
+                    static char why[96];
+                    snprintf(why, sizeof(why), "Save failed! chunks %d meta %s%d read %s", chunkFails, metaWritten ? "ok" : "X",
+                             metaErr, readBack ? "ok" : "X");
+                    PauseScreen::setSaveEnabled(true);   // 1.2: it can be tried again
+                    pauseSaved = false;
+                    if (paused && pauseView == 1) PauseScreen::setStatus(why, 0xFF5555);
+                }
+            }
+#ifdef MC_EMULATOR
+            (void)saveOk;   // emulator edition: worlds are not saved (Save game is greyed, so this is not reached)
+            if (paused && pauseView == 1) PauseScreen::setStatus("No saving in the emulator edition", 0xA0A0A0);
+#else
+            if (saveOk) pauseSaved = paused;   // 1.2: Save stays greyed and Quit does not ask, until the menu is closed
+            if (saveOk && paused && pauseView == 1) PauseScreen::setStatus("Game saved", 0xFFFFFF);
+#endif
         }
         saveRequested = false;
     }

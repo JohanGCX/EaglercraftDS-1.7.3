@@ -136,6 +136,30 @@ int Inventory::getSlotCount(int slotIndex) const {
     return slotCount[slotIndex];
 }
 
+bool Inventory::moveSome(int from, int to, int split) {
+    if (split == 0 || from == to) return false;
+    if (from < 0 || from >= ARMOR_BASE || to < 0 || to >= ARMOR_BASE) return false;   // armor slots keep their own rules
+    if (slotEmpty[from]) return false;
+    const BlockType t = slotType[from];
+    int room;
+    if (slotEmpty[to]) room = maxStackFor(t);
+    else if (slotType[to] == t && !hasDurability(t)) room = maxStackFor(t) - slotCount[to];
+    else return false;
+    if (room <= 0) return false;
+    int n = splitAmount(slotCount[from], split);
+    if (n > room) n = room;
+    if (slotEmpty[to]) {
+        slotType[to] = t;
+        slotCount[to] = 0;
+        slotEmpty[to] = false;
+        slotDurability[to] = slotDurability[from];
+    }
+    slotCount[to] += n;
+    slotCount[from] -= n;
+    if (slotCount[from] <= 0) { slotCount[from] = 0; slotEmpty[from] = true; }
+    return true;
+}
+
 void Inventory::swapOrMerge(int slotA, int slotB) {
     if (slotA == slotB) return;
     if (slotA < 0 || slotA >= SLOT_COUNT || slotB < 0 || slotB >= SLOT_COUNT) return;

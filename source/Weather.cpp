@@ -16,6 +16,11 @@ namespace {
     int s_rainTime = 0, s_thunderTime = 0;
     float s_rain = 0.0f, s_prevRain = 0.0f, s_thunder = 0.0f, s_prevThunder = 0.0f;
     int s_flash = 0;
+    // 1.2: local multiplayer. Remote (guest): the host's rain and thunder levels, its bolts only, no fire, snow or ice here (they come as
+    // block events). Host: every bolt is queued for the guest (popBoltSpawn).
+    bool s_remote = false;
+    float s_remoteRain = 0.0f, s_remoteThunder = 0.0f;
+    int s_boltQ[4][3]; int s_boltQN = 0;
     int s_ticks = 0;
     const ChunkManager* s_cm = nullptr;
 
@@ -76,13 +81,14 @@ namespace {
     };
     Bolt s_bolt;
 
-    void fireAt(int gx, int gy, int gz) { if (s_cm) s_cm->ignite(gx, gy, gz); }
+    void fireAt(int gx, int gy, int gz) { if (s_cm && !s_remote) s_cm->ignite(gx, gy, gz); }
 
     void spawnBolt(int gx, int top, int gz) {
         Bolt& b = s_bolt;
         b.active = true; b.gx = gx; b.gy = top; b.gz = gz;
         b.x = (float)(gx - 4) + 0.5f; b.y = (float)top - 1.5f; b.z = (float)(gz - 4) + 0.5f;
         b.life = 2; b.flashes = nextInt(3) + 1; b.seed = rnd(); b.strikePending = false;
+        if (!s_remote && s_boltQN < 4) { s_boltQ[s_boltQN][0] = gx; s_boltQ[s_boltQN][1] = top; s_boltQ[s_boltQN][2] = gz; s_boltQN++; }
         fireAt(gx, top, gz);
         for (int i = 0; i < 4; i++) fireAt(gx + nextInt(3) - 1, top + nextInt(3) - 1, gz + nextInt(3) - 1);
     }
@@ -224,7 +230,11 @@ void Weather::tick(const ChunkManager& cm, float px, float py, float pz, bool ov
     if (!overworld) return;
     ++s_ticks;
     if (s_flash > 0) --s_flash;
-    updateWeather();
+    if (s_remote) {   // the host's levels (sent every frame)
+        s_prevRain = s_rain; s_rain = s_remoteRain;
+        s_prevThunder = s_thunder; s_thunder = s_remoteThunder;
+        s_raining = s_rain > 0.0f; s_thundering = s_thunder > 0.0f;
+    } else updateWeather();
 
     const int pgx = (int)floorf(px) + 4, pgz = (int)floorf(pz) + 4;
 
@@ -267,7 +277,7 @@ void Weather::tick(const ChunkManager& cm, float px, float py, float pz, bool ov
 
     // rayos: con tormenta fuerte, un azar por tick; cae en una columna cargada a menos de 40 bloques que vea el cielo, en un bioma con lluvia
     tickBolt();
-    if (!s_bolt.active && isRaining() && isThundering() && nextInt(100000) < LIGHTNING_PER_100K) {
+    if (!s_remote && !s_bolt.active && isRaining() && isThundering() && nextInt(100000) < LIGHTNING_PER_100K) {
         const int gx = pgx + nextInt(81) - 40, gz = pgz + nextInt(81) - 40;
         Chunk* c = chunkAtGrid(gx, gz);
         if (c) {
@@ -277,7 +287,7 @@ void Weather::tick(const ChunkManager& cm, float px, float py, float pz, bool ov
     }
 
     // World.updateBlocksAndPlayCaveSounds: en biomas con nieve, la nieve cubre el suelo bajo la lluvia y el agua quieta se congela (con luz de bloque menor a 10)
-    for (int n = 0; n < 6; n++) {
+    for (int n = 0; n < (s_remote ? 0 : 6); n++) {
         const int gx = pgx + nextInt(81) - 40, gz = pgz + nextInt(81) - 40;
         Chunk* c = chunkAtGrid(gx, gz);
         if (!c) continue;
@@ -404,3 +414,16 @@ void Weather::draw(float pt, float ex, float ey, float ez, float yawDeg, float d
     if (rain(pt) > 0.01f) drawPrecip(pt, ex, ey, ez, yawDeg, dayBright);
     if (s_bolt.active && s_bolt.life >= 0) drawBolt(ex, ey, ez, yawDeg);
 }
+
+void Weather::setRemote(bool remote) { s_remote = remote; s_boltQN = 0; }
+void Weather::setRemoteLevels(float rain, float thunder) { s_remoteRain = rain; s_remoteThunder = thunder; }
+float Weather::rawRain() { return s_rain; }
+float Weather::rawThunder() { return s_thunder; }
+bool Weather::popBoltSpawn(int& gx, int& gy, int& gz) {
+    if (s_boltQN == 0) return false;
+    gx = s_boltQ[0][0]; gy = s_boltQ[0][1]; gz = s_boltQ[0][2];
+    for (int i = 1; i < s_boltQN; i++) for (int k = 0; k < 3; k++) s_boltQ[i - 1][k] = s_boltQ[i][k];
+    s_boltQN--;
+    return true;
+}
+void Weather::remoteBolt(int gx, int gy, int gz) { if (!s_bolt.active) spawnBolt(gx, gy, gz); }

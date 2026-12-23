@@ -97,8 +97,12 @@ const char* Controls::actionName(Action a) {
     return N[a];
 }
 
+static bool s_forcedJump = false;
+void Controls::setForcedJump(bool on) { s_forcedJump = on; }
+
 u32 Controls::gameHeld(u32 held) {
     u32 out = held & ~(u32)(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT | KEY_A);
+    if (s_forcedJump) out |= KEY_A;
     if (held & key(FORWARD))      out |= KEY_UP;
     if (held & key(BACK))         out |= KEY_DOWN;
     if (held & key(STRAFE_LEFT))  out |= KEY_LEFT;

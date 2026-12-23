@@ -9,7 +9,8 @@
 // The list (up to 100 worlds, ~4 KB) only exists while this screen is open: it is freed when update returns BACK, CREATE or PLAY.
 namespace WorldSelectMenu {
     enum Action { NONE, BACK, CREATE, PLAY };
-    void init();                                   // reads the world list and draws the screen
+    void init(bool host = false);                  // reads the world list and draws the screen. 1.2: host = Local Multiplayer
+                                                   // (the Play button reads "Host Selected World")
     Action update(u32 keysDown, u32 keysHeld);     // once per frame
     int playWorldNum();                            // the worldN to start after update returned PLAY
 }

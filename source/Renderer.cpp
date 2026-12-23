@@ -34,7 +34,11 @@ void Renderer::setupProjection() {
     glEnable(GL_FOG);
 }
 
+static float s_fogRd = 0.0f;
+float Renderer::fogDistance() { return s_fogRd; }
+
 void Renderer::setFogDistance(float rd) {
+    s_fogRd = rd;
     const float NEAR_PLANE = 0.1f, FAR_PLANE = farPlane();
     // La niebla sale de la distancia de render del modo (fast / ds / dsi): empieza a 60 % de la distancia y llega al maximo a 85 %,
     // asi el borde del mundo queda tapado en cualquier modo. La profundidad del hardware (15 bits) no es lineal: se calcula con la

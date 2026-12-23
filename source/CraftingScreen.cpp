@@ -1,3 +1,4 @@
+#include "BetaGui.h"
 #include "SlotSelector.h"
 #include "CraftingScreen.h"
 #include "FurnaceAnimData.h"
@@ -15,6 +16,8 @@
 #include <nds.h>
 #include "IconDraw.h"
 #include "SlotPartial.h"
+#include "ItemNames.h"
+#include "InventoryTop.h"
 #include "ScreenImage.h"   // 1.1: subcrafting, topcrafting1/2, topfurnace1/2, normalchest, largechest and dispensergui come from NitroFS
 
 int CraftingScreen::bgId = -1;
@@ -70,31 +73,8 @@ static void drawPageIndicator(int page, int pages) {
     }
 }
 
-static void drawCountAt(int slotX, int slotY, int size, int count) {
-    if (count <= 1) return;
-
-    u16* fb = s_fb;
-    u16 white = RGB15(31, 31, 31) | BIT(15);
-    u16 black = RGB15(0, 0, 0) | BIT(15);
-
-    int digits[3];
-    int numDigits = 0;
-    int temp = count;
-    do { digits[numDigits++] = temp % 10; temp /= 10; } while (temp > 0 && numDigits < 3);
-
-    const int DIGIT_WIDTH = 5;
-    int textWidth = numDigits * DIGIT_WIDTH - 1;
-    int startX = (slotX + size) - textWidth;
-    int startY = (slotY + size) - 6;
-
-    for (int i = numDigits - 1; i >= 0; i--) {
-        int dx = startX + (numDigits - 1 - i) * DIGIT_WIDTH;
-        drawDigit(fb, digits[i], dx + 1, startY + 1, black);
-    }
-    for (int i = numDigits - 1; i >= 0; i--) {
-        int dx = startX + (numDigits - 1 - i) * DIGIT_WIDTH;
-        drawDigit(fb, digits[i], dx, startY, white);
-    }
+static void drawCountAt(int slotX, int slotY, int size, int count) {   // 1.2: the Beta font (BetaGui::drawItemCount)
+    BetaGui::drawItemCount(s_fb, slotX, slotY, size, count);
 }
 
 static void drawSelectionBoxAt(int slotX, int slotY, int size, u16 color) {
@@ -296,6 +276,12 @@ static void drawRecipePattern(int selectedRecipe, bool table) {
     drawCountAt(RESULT_X, RESULT_Y, 24, r.resultCount);
 }
 
+// 1.2: the selected recipe's result name under the grid, as the inventory's tooltip (GuiContainer)
+static void drawRecipeName(int selectedRecipe) {
+    if (selectedRecipe >= 0 && selectedRecipe < RECIPE_COUNT)
+        BetaGui::drawTooltip(s_fb, itemName(RECIPES[selectedRecipe].result), BetaGui::W / 2, InventoryTop::LABEL_Y);
+}
+
 void CraftingScreen::showTop(int selectedRecipe, bool usingTable) {
     // Si hay una receta seleccionada, la plantilla depende de LO QUE
     // ESA RECETA necesita (requiresTable), no de si estamos en una
@@ -316,6 +302,8 @@ void CraftingScreen::showTop(int selectedRecipe, bool usingTable) {
         }
         ScreenImage::restore16(ScreenImage::TOP, s_fb, RESULT_X, RESULT_Y, RESULT_X + 26, RESULT_Y + 26);   // + the 1 px shadow of the count
         drawRecipePattern(selectedRecipe, showTableLayout);
+        ScreenImage::restore16(ScreenImage::TOP, s_fb, 0, InventoryTop::LABEL_Y - 3, BetaGui::W, InventoryTop::LABEL_Y + 11);
+        drawRecipeName(selectedRecipe);
         return;
     }
 
@@ -324,6 +312,7 @@ void CraftingScreen::showTop(int selectedRecipe, bool usingTable) {
     ScreenImage::load(ScreenImage::TOP, showTableLayout ? "topcrafting2" : "topcrafting1");
     s_fb = ScreenImage::compose16(ScreenImage::TOP);   // composed in RAM, copied whole at the end (no flicker)
     drawRecipePattern(selectedRecipe, showTableLayout);
+    drawRecipeName(selectedRecipe);
     s_topBgId = ScreenImage::presentMain16();
     s_topGen = ScreenImage::generation(ScreenImage::TOP);
     s_topTable = showTableLayout;

@@ -4,7 +4,6 @@
 #include "BetaGui.h"
 #include "ScreenImage.h"
 #include "Sound.h"
-#include "char.h"
 #include <new>
 #include <stdio.h>
 #include <string.h>
@@ -13,16 +12,16 @@ namespace {
 
 using namespace BetaGui;
 
-const int MAX_ENTRIES = 24;
+const int MAX_ENTRIES = 24;   // texture packs (each has a 2 KB thumbnail)
+const int MAX_SKINS = 64;     // 1.2: skins (no thumbnails; the list exists only while the menu is open, ~7 KB)
 const int ICON_PX = 32 * 32;
 
 // A scrolling list (GuiSlot): rows from y top + pad - scroll, slotH apart; the box x0..x1, the scroll bar barX0..barX1
 struct Geom { short top, bottom, slotH, pad, x0, x1, barX0, barX1; };
 // GuiTexturePackSlot = GuiSlot(top 32, bottom height - 55 + 4, slot height 36); the bar at width/2 + 116 (Beta: + 124, off a 256 screen)
 const Geom PACK_G = {32, H - 51, 36, 4, W / 2 - 110, W / 2 + 110, W / 2 + 116, W / 2 + 122};
-// Skins: a 64 x 128 figure (front view x 4) and a black box of 12-pixel rows, the pair centred (20 + 64 + 16 + 136 + 20)
-const int FIG_X = 20, FIG_Y = 28, FIG_SCALE = 4;
-const Geom SKIN_G = {28, 156, 12, 2, 100, 236, 230, 236};
+// Skins: a black box of 12-pixel rows, centred (1.2: the player is shown in 3D on the top screen instead of the 2D figure beside the box)
+const Geom SKIN_G = {28, 156, 12, 2, W / 2 - 80, W / 2 + 80, W / 2 + 74, W / 2 + 80};
 
 TexturePack::Entry* s_list = nullptr;   // row 0 = Default, row r = s_list[r - 1]
 u16* s_icons = nullptr;                 // packs: one 32 x 32 thumbnail per row
@@ -108,34 +107,6 @@ void drawSkinRow(u16* fb, int r, int y, int right) {
     drawString(fb, line, g().x0 + 3, y + 2, 0xFFFFFF);
 }
 
-// The skin in use (charBitmap / charPal, 64 wide), front view: head, body, arms and legs of the classic layout; the left arm and leg mirror
-// the right ones as ModelBiped does. No hat layer (the model in the game draws none either).
-void drawFigure(u16* fb) {
-    struct Part { short u, v, w, h, sx, sy; bool mirror; };
-    static const Part PARTS[] = {
-        {8, 8, 8, 8, 4, 0, false},      // head front
-        {20, 20, 8, 12, 4, 8, false},   // body front
-        {44, 20, 4, 12, 0, 8, false},   // right arm (the viewer's left)
-        {44, 20, 4, 12, 12, 8, true},   // left arm
-        {4, 20, 4, 12, 4, 20, false},   // right leg
-        {4, 20, 4, 12, 8, 20, true},    // left leg
-    };
-    const u8* bmp = (const u8*)(const void*)charBitmap;
-    const u16* pal = (const u16*)(const void*)charPal;
-    const bool custom = Skins::activeName()[0] != 0;   // a converted skin keeps index 0 for transparent texels
-    for (const Part& p : PARTS) {
-        for (int j = 0; j < p.h; j++)
-            for (int i = 0; i < p.w; i++) {
-                const int u = p.u + (p.mirror ? p.w - 1 - i : i);
-                const u8 idx = bmp[(p.v + j) * 64 + u];
-                if (custom && idx == 0) continue;
-                const u16 c = (u16)(pal[idx] | 0x8000);
-                const int px = FIG_X + (p.sx + i) * FIG_SCALE, py = FIG_Y + (p.sy + j) * FIG_SCALE;
-                for (int yy = 0; yy < FIG_SCALE; yy++) for (int xx = 0; xx < FIG_SCALE; xx++) fb[(py + yy) * 256 + px + xx] = c;
-            }
-    }
-}
-
 void redraw() {
     u16* fb = ScreenImage::backBuffer();
     const Geom& G = g();
@@ -170,7 +141,6 @@ void redraw() {
             drawString(fb, "Put skins (.png) in", G.x0 + 3, G.top + 2 + 2 * G.slotH, 0x808080);
             drawString(fb, "/mcdsefiles/skins/", G.x0 + 3, G.top + 2 + 3 * G.slotH, 0x808080);
         }
-        drawFigure(fb);
     } else {   // GuiSlot.overlayBackground and the 4-pixel shadows
         fillDirt(fb, 0, G.top, 0x40, 0);
         fillDirt(fb, G.bottom, H, 0x40, 0);
@@ -272,8 +242,8 @@ bool touchList(u32 keysDown, u32 keysHeld) {   // true = the touch belongs to th
 
 void TexturePackMenu::open(bool skins) {
     s_skins = skins;
-    s_list = new (std::nothrow) TexturePack::Entry[MAX_ENTRIES];
-    s_count = !s_list ? 0 : skins ? Skins::scan(s_list, MAX_ENTRIES) : TexturePack::scan(s_list, MAX_ENTRIES);
+    s_list = new (std::nothrow) TexturePack::Entry[skins ? MAX_SKINS : MAX_ENTRIES];
+    s_count = !s_list ? 0 : skins ? Skins::scan(s_list, MAX_SKINS) : TexturePack::scan(s_list, MAX_ENTRIES);
     if (!skins) loadIcons();
     s_done[0].y = skins ? H - 28 : H - 48;   // GuiTexturePacks: Done at height - 48 (the folder button is not ported); Skins: under the box
     s_scrollQ8 = 0;

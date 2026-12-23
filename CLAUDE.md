@@ -10,7 +10,7 @@
 
 ## 1. What this project is
 
-A from-scratch, native **C++ port of Minecraft Beta 1.7.3 to the Nintendo DS** (ARM9, devkitPro + libnds). It is *not* an emulator layer or a wrapper:
+A from-scratch, native **C++ port of Minecraft Beta 1.7.3 to the Nintendo DS** (ARM9, BlocksDS + libnds since 1.2; devkitPro before). It is *not* an emulator layer or a wrapper:
 world generation, lighting, fluids, redstone, mobs, saving and the menus are all implemented in this repository.
 
 - Reference for game logic: the decompiled Beta 1.7.3 Java sources (the Eaglercraft Beta 1.7.3 project by PeytonPlayz595). Wherever those sources were
@@ -59,6 +59,15 @@ a "what to test" list → they build and report back (with the profiler output i
 
 ## 3. Build system
 
+> **1.2: the project builds with BlocksDS** (Wonderful Toolchain + BlocksDS, `wf-pacman -S blocksds-toolchain`): run `make` from the
+> "Wonderful Toolchain Shell". The Makefile is a single-level BlocksDS one (`build/obj`, `build/gfx`; grit with `-ftc`; libnds
+> includes FAT (FatFs) and NitroFS, so no `-lfat`/`-lfilesystem`; the ARM7 core is built from `arm7/`, BlocksDS' `main_core` with
+> DSWiFi, see §3.1). `source/BlocksCompat.h` is force-included (`iprintf` -> `printf` with picolibc's integer-only printf
+> via `-DPICOLIBC_INTEGER_PRINTF_SCANF`, `pmMainLoop()` -> `true`). The banner icon is `icon.png` (BlocksDS ndstool needs alpha and
+> at most 15 opaque colours; `tools/mkicon.py` writes it next to `icon.bmp`). `Texture::vramStats` reads BlocksDS' `glGlob`
+> (mirrored structs, check them on BlocksDS updates). The old devkitPro Makefile is kept as `Makefile.devkitpro`; the description
+> below is the devkitPro one, most of it still applies.
+
 - Toolchain: devkitPro **devkitARM** + **libnds** + libfat/filesystem + **grit**. Install on any platform with `dkp-pacman -S nds-dev`.
 - Layout: `source/` (code), `graphics/` (PNG + `.grit` conversion settings), `tools/` (`alphakey`, `mkmusic.py`, `mkicon.py`), `icon.bmp`, `Makefile`, `LICENSE`, `README.md`, `CHANGELOG.md`, `CLAUDE.md`.
 - Build with `make` in a shell where `DEVKITPRO`/`DEVKITARM` are set. Output: `<folder name>.nds` (the Makefile uses `basename $(CURDIR)` as the target name).
@@ -67,6 +76,7 @@ a "what to test" list → they build and report back (with the profiler output i
   statics need no guard. Optional defines: `-DMC_NO_ITCM` (keep the `MC_HOT` functions in main RAM), `-DMC_NO_DSI_BOOST` (do not request the 133 MHz DSi clock); see §7.9.
   Files listed in `SMALL_OFILES` are compiled with `-Os`. Current list: `CraftingScreen InventoryScreen MenuFont TextKeyboard NewWorldMenu Options PauseScreen SettingsMenu SubScreenMenu TopScreenMenu WorldSelectMenu GameOverScreen MenuPanorama SignManager WorldSave Profiler Governor Furnace ChestStore Redstone Pistons NoteBlocks TntManager Dispenser Projectiles MinecartManager BoatManager PaintingManager PartialBlocks Music TexturePack TexturePackMenu Skins MapTexture PumpkinBlur Minimap DebugMenu InfoOverlay` (all `.o`).
   Add a file to that list if it is cold code and RAM is tight. An experiment compiling hot math in ARM mode (`-marm`) was slower (a column went from 2.5 to 23 ms: 16-bit RAM bus + 8 KB cache favour compact Thumb) and is commented out — do not retry it.
+- **Emulator Edition** (`MC_EMULATOR`): the same `source/`, built by the Makefile in `backup/EaglercraftDSEmulator/` (adds `-DMC_EMULATOR`, the `--wrap=mkdir,rmdir,remove,rename` link flags for `EmuFs.cpp`, and its own banner text). No libfat (NitroFS only), nothing saved; Local Multiplayer, Save game, Skins, Texture Packs and Spikes Log are greyed. Keep every emulator difference inside `#ifdef MC_EMULATOR` in `source/`, then copy `source/` to the emulator folder.
 - Output name: `TARGET := basename $(CURDIR)`; build dir `build/`; `DATA := data`, `INCLUDES := include` (these two directories may not exist; fine).
 - PNG → data: `graphics/*.png` are converted by `grit` with the settings in the matching `.grit` file. Typical `.grit`: `-gb -gB8 -p` (8-bit bitmap + palette),
   optionally `-gzl` (LZ77, decompressed straight into VRAM with `decompress(..., LZ77Vram)`). Each image `foo.png` produces `foo.h` with `fooBitmap`, `fooPal`, `fooPalLen`.
@@ -82,6 +92,18 @@ a "what to test" list → they build and report back (with the profiler output i
   `ColorMapData.h`, `AnimData.h`, `AnimItemsData.h`, `PaintingTex.h`, `MapBg.h`, `ArmorShape.h`. If you must change one, regenerate it instead of editing numbers.
 
 ---
+
+### 3.1 BlocksDS gotchas (found in 1.2, do not undo)
+- `nitroFSInit` makes `nitro:/` the current directory. Every save path is `/mcdsefiles/...` without a drive, so `main()` stores the directory
+  `fatInit` chose and `chdir`s back after NitroFS (otherwise nothing is read or written: no worlds, no options).
+- `fatInit(isDSiMode() ? 64 : 10, true)` instead of `fatInitDefault()`: the default cache is only the free part of the DLDI area (~12-16 KB);
+  with it menus took seconds and chunk loading stuttered.
+- DLDI: the driver nds-bootstrap gives in DS mode (TWiLight on a DSi) only starts on the ARM7. `main()` tries the ARM9 and falls back to the
+  ARM7 (`dldiSetMode`); holding L / R at boot forces ARM9 / ARM7. `openNitroFS()` also retries argv[0] on the other drive (sd: <-> fat:).
+- ARM7 core: built from `arm7/` (BlocksDS 2.0.2 `main_core` + `twl_stubs.c`), DSWiFi without its DSi-mode driver. The stock
+  `arm7_dswifi.elf` (25 KB ARM7i) leaves TWiLight on white screens in DSi mode. After updating BlocksDS, copy its `sys/arm7/main_core/source/main.c`
+  into `arm7/source/` again. `make ARM7_STOCK=1` uses the stock core.
+- Boot keys: SELECT = storage check screen (drives, cwd, folders, write test). The bottom screen turns dark blue when `main()` starts.
 
 ## 4. Runtime architecture
 
@@ -171,6 +193,7 @@ All files are in `source/`. "Port of …" means it follows the named Beta 1.7.3 
 | `Maps.*` | Port of `ItemMap/MapData`: 128×128 one-byte pixels (color*4+shade), scale 3 (1 pixel = 8×8 blocks); map number stored in the item's durability (0 = unassigned); data in `maps.dat` (valid in both dimensions); only `CACHE = 3` maps in RAM. API: `create`, `tick` (explores one column per tick while held), `pixels`, `playerMarker`, `colorOf`, `flush`, `reset`. |
 | `Dispenser.*` | Port of `BlockDispenser`: 9 slots stored in `ChestStore` by global cell; redstone schedules a 4-tick dispense that emits a `Drop` (position, velocity, type, durability) which `main.cpp` pops with `popDrop` and spawns as a dropped item or projectile (arrows/eggs/snowballs). |
 | `RailLogic.h`, `NoteBlocks.*`, `Spawners.*`, `TntManager.*`, `FallingBlocks.*`, `SignManager.*`, `PaintingManager.*`, `Teleporter.h`, `Health.h` | Rail shapes (metadata 0–9), note blocks, mob spawners, primed TNT, falling sand/gravel, signs, paintings, portal search/build, health/damage rules. |
+| `PortalLinks.*` | 1.2: portals the player travelled through, per dimension (`portals.dat`). `changeDimension` centres the new chunk window on a remembered portal within 128 blocks of the arrival point, so `Teleporter` (which only searches loaded chunks) links to it as Beta does. Host / single player only. |
 | `DebugChests.h` | Debug option: spawns two large chests with all blocks/items in new worlds. |
 
 ### 5.3 Mobs and entities
@@ -193,9 +216,12 @@ Mob AI notes: A\* pathfinding is capped (`PATH_MAX_NODES = 200`, `PATH_MAX_EXPAN
 | `BetaGui.*`, `BetaGuiData.h` | 1.1: the Beta 1.7.3 menus on the bottom screen (Gui / GuiScreen / GuiButton / FontRenderer ported, 1 GUI unit = 1 pixel): font `default.png` (widths read from the image), buttons from `gui.png` in two halves (any width up to 200), dark dirt `background.png` (2 x 2 px per texel, x 0x404040), drawn by the CPU into the ScreenImage back buffer and presented after a vblank. `BetaGui::Screen` = buttons + decorate callback; `update` handles touch (press activates) and D-pad (hover = selection, A activates, wraps). Used by `SubScreenMenu` (GuiMainMenu), `PauseScreen` (GuiIngameMenu), `GameOverScreen` (GuiGameOver). `BetaGuiData.h` is generated by `tools/mkbetagui.py` from `graphics/betagui/*.png`; `tools/guipreview/run.sh` draws the screens on the PC (preview.png). |
 | `SettingsMenu.*`, `Options.*`, `Controls.*`, `TextKeyboard.*`, `MenuFont.*` | Options screens (1.1: BetaGui, see the Settings UI map in §14), settings storage, rebindable controls (two profiles), on-screen keyboard, 4×6 bit font. |
 | `WorldSave.*` | Folder structure on the SD card, world slots, session handling (§14). |
+| `Net.*`, `Multiplayer.*`, `LocalMultiplayerMenu.*`, `JoinMenu.*` | 1.2 local multiplayer (two consoles, DS local wireless). `Net`: the link (CMD/REPLY frames, reliable messages, bulk stream, snapshots). `Multiplayer` (namespace `Mp`): the session, host authoritative. `LocalMultiplayerMenu`: username (`/mcdsefiles/username.txt`), Host Game / Join Game. `JoinMenu`: the list of hosts, connecting, messages. **See §19.** |
+| `MobSync.*`, `NameTag.*` | 1.2: the host's mobs on the guest (`MobSync::View`, 15 B per mob: puppets in the managers' own arrays, see §19) and the other player's name above its head (billboard with the sign font texture, no new VRAM). |
 | `Sound.*`, `SoundData.h`, `SoundAmbient.h` | Audio: 8-bit PCM clips played with `soundPlaySample`. `Sound::uiClick()` plays the button click (no per-frame filter, works in menus). |
 | `Music.*`, `ImaAdpcm.h`, `tools/mkmusic.py` | Background music streamed from the SD card (see §13). `Music::update(inGame)` is called once per main-loop iteration. `ImaAdpcm.h` is the block decoder (plain C++, testable on a PC). `mkmusic.py` converts `.ogg` to `.mus`. |
-| `TexturePack.*`, `PackImage.*`, `TexturePackMenu.*` | Beta texture packs (§12.1). `PackImage` is plain C++ (inflate, PNG, zip, median-cut palette; testable on a PC); `TexturePack` handles the SD, the cache and the VRAM; `TexturePackMenu` (1.1, BetaGui) is two screens: **Mods and Texture Packs** = GuiTexturePacks + GuiTexturePackSlot (GuiSlot top 32, bottom H−51, slot 36; 32×32 thumbnail from the pack's `pack.png` via `TexturePack::loadIcon`, Default and packs without one use `nitro:/gui/pack_default.bin` / `pack_unknown.bin` made by `tools/mkpackicons.py`; file name, then the two lines of `pack.txt` (`Entry::title` / `Entry::desc`) in grey; only Done, 200 wide, centred at H−48, and the folder path below), and **Skins** (no Beta screen: 64×128 front view of `charBitmap` at x 20, y 28, a black 12-px-row list box x 100–236, y 28–156, Done at H−28). Touch uses an entry at once (Beta behaviour; "Loading..." replaces the title while converting), the pad moves a white frame and A uses it; the grey frame marks the one in use. Lists and thumbnails (~55 KB) are allocated on open and freed on exit. |
+| `TexturePack.*`, `PackImage.*`, `TexturePackMenu.*` | Beta texture packs (§12.1). `PackImage` is plain C++ (inflate, PNG, zip, median-cut palette; testable on a PC); `TexturePack` handles the SD, the cache and the VRAM; `TexturePackMenu` (1.1, BetaGui) is two screens: **Mods and Texture Packs** = GuiTexturePacks + GuiTexturePackSlot (GuiSlot top 32, bottom H−51, slot 36; 32×32 thumbnail from the pack's `pack.png` via `TexturePack::loadIcon`, Default and packs without one use `nitro:/gui/pack_default.bin` / `pack_unknown.bin` made by `tools/mkpackicons.py`; file name, then the two lines of `pack.txt` (`Entry::title` / `Entry::desc`) in grey; only Done, 200 wide, centred at H−48, and the folder path below), and **Skins** (no Beta screen: a centred black 12-px-row list box x 48–208, y 28–156, Done at H−28; 1.2: up to 64 skins (`MAX_SKINS`, packs keep 24), `Skins::scan` keeps the first 64 by name; the top screen shows the player in 3D via `TopScreenMenu::setPlayerShown`). Touch uses an entry at once (Beta behaviour; "Loading..." replaces the title while converting), the pad moves a white frame and A uses it; the grey frame marks the one in use. Lists and thumbnails (~55 KB) are allocated on open and freed on exit. |
+| `InventoryTop.*`, `ItemNames.*`, `ChatLog.*` | 1.2. **InventoryTop**: the inventory's top screen (MCPE 0.6.1 `ArmorScreen::renderPlayer`): dirt on BG3 (16-bit) with the item tooltip (`BetaGui::drawTooltip`, GuiContainer's 0xC0000000 box) at `LABEL_Y` 170, and the 3D layer in front where `main.cpp` draws only `SteveModel::drawGui` (orthographic, swaying, walking on the spot) with a clear colour of alpha 0 (set on every iteration, the 3D engine reads it each displayed frame); the world is not drawn meanwhile. The 3D layer is turned on in the vblank after the player's first `glFlush` (`frameQueued` / `onVBlank`, that vblank wait is never skipped) and, on closing, the dirt stays until the first world image (`s_reveal3D`), so no stale frame shows. `hide()` every iteration it is not open (InfoOverlay uses the same mode). **ItemNames**: `itemName(BlockType)`, the Beta's en_US.lang names (also the crafting tooltip). **ChatLog**: multiplayer chat lines (joined / can only sleep at night), 8 lines from y 84 upward, 10 s each; text on InfoOverlay's BG3 layer, the half-transparent strips in 3D (`drawBackgrounds`). `Mp::popJoined` gives the names (host: a guest joined; multi guest: a new name in `M_PLAYERS`). The title's Skins screen uses `SteveModel::drawGui` too, over the panorama with `mclogomenu_nologo`. |
 | `HealthHud.*`, `HealthHudLayout.h`, `ArmorShape.h` | Health/armor/bubble HUD on the top screen. `HealthHud::pushOverlayProjection/popOverlayProjection` (also used by the crosshair) squash the GUI's depth to z' = 0.1 z − 0.96 (about −0.98 for the bar, −0.99 for the crosshair), in front of the hand (−1..−0.75) and of the pumpkin blur (−0.97). |
 | `PumpkinBlur.*`, `PumpkinBlurData.h`, `tools/mkpumpkinblur.py` | 1.1: `GuiIngame.renderPumpkinBlur`. `misc/pumpkinblur.png` reduced to 64×64 5-bit alpha (4 KB, generated), scaled up bilinearly into a 128×128 **A5I3** texture (`GL_RGB8_A5`, 16 KB; 64×64 if VRAM is short) allocated in the vblank while a pumpkin is worn in first person and freed ~1.5 s after it is no longer requested (and by `unloadEntityTextures`). Drawn as one full-screen quad with identity matrices at depth −0.97, sent before the world right after the hand and the HUD (1.1.1: never among the polygons the GPU drops) with polygon-attribute bit 11 so its translucent pixels write depth; on frames where it is drawn `main.cpp` uses `glFlush(GL_TRANS_MANUALSORT)` so the world's translucent polygons stay behind it. The helmet slot accepts `PUMPKIN` (`Inventory::swapOrMerge`, stack limit 1 in armor slots); in third person `SteveModel` draws it on the head (`armor[0] == SteveModel::PUMPKIN_HEAD`, `HandAnimations::renderBlockOnHead`). |
 | `McpeTouch.h` | 1.1.1: Controls → MCPE Touch (1.1.2: both control modes; `touchCamera` in `main.cpp`). Port of Pocket Edition 0.6.1 `UnifiedTurnBuild`: a touch in the touch zone that moved < 12 px and lasted 400 ms (player not moving) breaks until lifted; one lifted within 0.25 s is a tap (places / uses, or hits the mob or painting in the crosshair). `main.cpp` turns them into presses of the break / place keys on two phantom key bits (`MCPE_BREAK` 1<<30, `MCPE_PLACE` 1<<29). |
@@ -250,7 +276,7 @@ Render distance in world units = `8 * radius + 1` (`WorldConfig::renderDistance(
 - A `Chunk` costs about **31 KB of fixed RAM** plus its display lists. Main members (all sized by `WorldConfig`): `blocks[8][128][8]` (`BlockType`, 8 KB), `faceCache[8][128][8]` (`FaceMask`),
   `lightData[8][128][8]` (u8: low nibble block light, high nibble sky light, 8 KB), `liquidMeta` (4096 B, 4 bits per cell), `occupancy[8][8][4]` (128 bits per column), `columnMinY/MaxY`, `biomeColumn`, `grassTint`/`foliageTint`, `skyBottom`,
   the climate lattice, the `dlBands`/`dlBands2` pointer arrays (64 each) and the LOD list. Memory **canaries** (`0xDEAD0001`…`0xDEAD0006`) surround `blocks`, `faceCache` and `occupancy` to detect overruns (`checkMemoryCanaries()`).
-- `ChunkManager` has `CAP_CHUNKS = (2*MAX_RADIUS+1)^2 + 3 = 52` slots and a **fixed pool** of `CAP_CHUNKS + POOL_SPARE(2)` objects allocated once; objects are reused (destructor + placement new) to avoid heap fragmentation
+- `ChunkManager` has `CAP_CHUNKS = 2 * (2*MAX_RADIUS+1)^2 + 3` slots (1.2: twice the window, for the local multiplayer host's window around its guest, §19) and a **fixed pool** of `CAP_CHUNKS + POOL_SPARE(2)` objects allocated once; objects are reused (destructor + placement new) to avoid heap fragmentation
   (the original cause of crashes was fragmentation: no 67 KB contiguous block left). `poolKB()` reports the pool size on the debug screen. In a smaller mode only `windowCount` (9 / 25 / 49) slots are active (`maxChunks`).
   Extra chunks beyond the first 3×3 are created after the loading screen (`fillPending`).
 - Chunks outside the 3×3 window free their display lists (`Chunk::setInWindow`/`freeDisplayLists`).
@@ -282,7 +308,7 @@ Initial sky light is done in two phases (A: straight columns, B: seeding at heig
   If the chunk is edited mid-rebuild, `displayListDirtyDuringRebuild` restarts from band 0; use `markDisplayListDirty()` instead of setting flags directly.
 - **LOD and draw distance (1.1):** `Options::renderQuality` is read every frame (no reload). **max** (0, default): no LOD; a chunk is drawn whole once its display lists exist (`displayListEverBuilt`), or not at all, up to the adaptive draw distance `Chunk::detailDistance()` (9 .. `renderDistance()`). **intelligent** (1): the 1.0.x LOD path (flat column tops, `buildLodList`/`drawLodTopQuad`, also for chunks whose lists are not built yet) beyond the adaptive full-detail distance (4.5 .. min(8.5, renderDistance / 2)). `Chunk::adaptDetail` (fed in `main.cpp` with `GFX_POLYGON_RAM_USAGE` / `GFX_VERTEX_RAM_USAGE` read after `glFlush` and the iteration time) shrinks it by 1 when the GPU passes 1900 polygons / 5700 vertices (or, in intelligent, when the time between drawn images passes 60 ms; it grows only below 45 ms); with room (< 1700 / 5100, and < 22 ms in intelligent) it waits 150 drawn frames, then grows 0.02 per frame up to a ceiling that rises 0.01 per frame; switching the option resets it to the top of the new range. The debug screen shows it as `det`. LOD chunks are also culled outside a 58° horizontal cone. 1.1 far terrain: `buildLodList` takes each column's highest full block (plants, torches, partial blocks are looked through; leaves use their opaque cell), adds walls down to the lower neighbour top (2 at the chunk edge, at most 6, leaves at most 2, shaded 0.8 / 0.6; option `lod walls`), built in the scratch buffer or, if it overflows, again into an exact-size buffer, and lights everything with the time of day (`Chunk::setLodSkySubtract`); up to 4 LOD lists are built per frame. In the dsi mode with max, chunks beyond the full-detail distance (≤ 25) are drawn this way (`farRing` in `Chunk::draw`). The soft `vertBudget` is disabled. Note: on DSi in dsi mode the vertex RAM (6144) is the limit, around 1536 quads.
 - **Cave culling (1.1):** each chunk keeps, per section of 16 layers, which of its 6 faces are linked by an air path (`Chunk::computeSection`, bit-parallel flood over the occupancy bits, recomputed after any `rebuildColumnOccupancy` by `continueSectionVis` within the heavy budget; uncomputed sections count as all linked). `ChunkManager::drawAll` walks breadth-first from the eye's section through linked faces only, never back against a direction already taken; unreached sections (closed caves, dungeons, underground lakes) are skipped band by band (`setVisibleSections`). Ore veins skip spheres outside the chunk with an integer estimate before any float work (same rng draws), and decide each cell in integer arithmetic (centre in Q16 and 1/hr in Q24 converted once per sphere, 64-bit products, squared distances in Q24, error < 2^-9); only cells within 2^-8 of the sphere surface evaluate the 1.0.x float expressions (lazily), so the cells are the same as before.
-- **GPU cap (1.1.2):** `ChunkManager::drawAll` sets each chunk's vertex budget from the GPU's live count (`GFX_VERTEX_RAM_USAGE`, `GFX_POLYGON_RAM_USAGE`): room up to 5500 vertices / 1850 polygons, 0 beyond. Chunks go nearest first, so the farthest terrain (in the fog) is cut; a cut calls `Chunk::noteGpuCap()`, which `adaptDetail` treats as a full GPU. The hand, HUD, pumpkin blur, player, mobs, carts, boats and (1.1.2) dropped items are drawn before the terrain, under `MobCull::VERT_CAP / POLY_CAP`.
+- **GPU cap (1.1.2):** `ChunkManager::drawAll` sets each chunk's vertex budget from the GPU's live count (`GFX_VERTEX_RAM_USAGE`, `GFX_POLYGON_RAM_USAGE`): room up to 5500 vertices / 1850 polygons, 0 beyond. Chunks go nearest first, so the farthest terrain (in the fog) is cut; a cut calls `Chunk::noteGpuCap()`, which `adaptDetail` treats as a full GPU. **1.2:** the view cones (bands, LOD lists, LOD fallback) start at `Chunk::setCullCamera` (set by `main.cpp` each frame: the player position moved back along the look by the third-person distance + 1), distances stay the player's. After the first cut (`Chunk::drawCutThisFrame`, set by a LOD chunk or band that did not fit) every farther chunk gets budget 0, so the edge is clean instead of scattered holes. With far terrain (smart render, or the dsi far ring in max) `adaptDetail` first pulls in `s_farDist` (outer edge of the far terrain, floor = detail + 8) by 1 per full frame and lets it creep back first (0.02 per frame); `Chunk::fogDistance()` (far edge there, the draw distance `s_detailDist` in plain max) is applied by `main.cpp` with `Renderer::setFogDistance` when it moves by more than half a block (`Renderer::fogDistance()` = last value set). The hand, HUD, pumpkin blur, player, mobs, carts, boats and (1.1.2) dropped items are drawn before the terrain, under `MobCull::VERT_CAP / POLY_CAP`.
 - **Culling/budgets:** bands outside the field of view are skipped (`BAND_R` is computed for 8×2×8 bands; recompute it if band size changes); `vertBudget` limits vertices sent per frame; back-face culling only inside bands.
   `Options::renderQuality`: 0 **max** (default; the draw distance only shrinks if the GPU would overflow), 1 **intelligent** (also follows the frame time).
 - Polygon formats: terrain culled/both-sided/water (alpha 22 with `POLY_ID`) variants; glass and leaves draw both sides.
@@ -300,14 +326,14 @@ Unmodified chunks are never saved: they regenerate deterministically. Extra per-
 `WorldConfig::terrainGen()` is the terrain generator version of the world being played; it is saved in `meta.dat` (`WorldMetadata::terrainGen`, appended at the end, so
 older files read it as 0). **0** = the original generator (`octaveNoise2D`, whose raw output reaches about ±35 and is then clamped to ±1, so ~91% of the land
 columns sit exactly on height 50 or 30). **1** = normalized fBm relief (`PerlinNoise::fbmNoise2D`, base height 42, ±10 band, 1–3% of the columns at the clamp).
-New worlds use `CURRENT_TERRAIN_GEN`, or version 0 when the debug option `oldterraingenerator` (`Options::oldTerrainGenerator`, options.dat byte 24) is on; saved worlds keep the version they were created with, so there are no seams between saved and newly generated chunks.
+New worlds use the generator chosen with the *World Type* button of Create New World (`NewWorldMenu`, `Options::terrainChoice`, options.dat byte 24): Standard = `CURRENT_TERRAIN_GEN`, Retro = version 0, Superflat = `TERRAIN_SUPERFLAT` (4; Instant = `TERRAIN_INSTANT` = 3). Saved worlds keep the version they were created with, so there are no seams between saved and newly generated chunks. **Superflat (1.2):** `generateColumn` writes bedrock, 2 dirt and grass (y 0..3) and `computeColumnBiome` gives plains (fixed temperature 0.8 / rainfall 0.4 colours); the chunk constructor skips the climate, caves and every structure phase (straight to closing). The Nether keeps its own generator. `WorldConfig::validTerrainGen` lists the ids this build can load. **Instant (1.2, id 3):** `instantHeight` = 2-octave value noise in integers (lattices of 32 and 8 blocks, smoothstep, `Noise::hashInt`; sea level + 3, ±6.5), `instantClimate` (temperature/humidity 0..256 from value noise on 64/16-block lattices, centre and spread tuned by simulation so all Beta biomes appear) → `instantBiome` (a 33×33 table filled once from `Climate::biomeFor`) and `ColorMaps::bothQ8` (integer tints). `generateInstantColumn` (bedrock, stone with single-block ores from one 14-bit hash per cell, 3 dirt + grass, desert sand over sandstone, sand at height ≤ sea + 1, water to sea level, ice and snow layers in tundra/taiga; biome OCEAN under water) calls `carveInstantCaves` (two tunnel networks where a 16-block value noise crosses zero, depth from a 32-block noise, roof ≥ 7 below the surface so they stay closed; lava at y ≤ 5; 1 in 16 areas of 32×32 blocks gets a shaft + chamber entrance). `generateInstantFeatures` (structure phase 11, by the biome of the chunk's middle: 0-3 trees — oak, birch 1/5 in forest, small spruce in taiga — placed so their leaves stay inside the chunk; cactus and dead bushes in deserts; tall grass and flowers by biome). Everything is a pure function of the column / chunk and the seed (order-independent, for local multiplayer). In both fast worlds (`WorldConfig::fastWorld()`) the columns, the face cache and the two initial sky-light phases run for the whole chunk per call (still bounded by the heavy time budget). Instant uses masks and shifts, no `%` or `/` (the ARM9 has no divide instruction).
 **2** (1.1, `CURRENT_TERRAIN_GEN`) = the generator-1 world computed without software float: `terrainHeightV2` (`PerlinNoise::terrainReliefQ12`: the same permutation
 table, gradients and fade as `generateNoise3D` at z = 0, positions from a 64-bit product by 2^32/80; `Noise::biomeNoiseQ12` for the ocean basins and the beach test),
 caves in fixed point (`Caves.cpp`: `Tunnel2`/`runTunnel2`/`emit2`, the same `java.util.Random` streams with 12-bit integers instead of `nextFloat`, a 1024-entry Q12 sine
 table; `carveSphereFixed` compares squared distances in 1/32 block) and integer ore veins (`oreVeinBlobFixed`, Q8 positions, squared-distance test, cells written
 straight into `blocks`). Lakes, trees, plants, dungeons and the Nether are shared with generator 1. The terrain, ore and cave statistics match generator 1 within
 ~1-3 %; the blocks are not identical, which is why it is a new version. About 3x fewer instructions per generated chunk than generator 1.
-**Never change what an existing version produces; add a new version instead** (and raise `CURRENT_TERRAIN_GEN`). `terrainHeightCached` clears its cache when the version changes.
+**Never change what an existing version produces; add a new version instead** (1.2 speed-ups of generators 0/1 keep the output bit-identical: `oreVeinBlobQ` decides vein cells in integers with a tolerance that covers the float rounding and runs the 1.0.x float test only near the surface; `terrainHeightFrom` skips `octaveNoise2D` when `PerlinNoise::retroOctaveQ12` (error < 0.26 measured) is beyond ±1.6, i.e. on the clamp; both verified on a PC against the old code) (and raise `CURRENT_TERRAIN_GEN`). `terrainHeightCached` clears its cache when the version changes.
 
 ### 7.8 DSi-only terrain caches
 
@@ -580,6 +606,7 @@ Consequence: the animated cells must exist in `terrain.png` at those coordinates
 ```
 /mcdsefiles/
 ├── options.dat            "MCO1" + 37 bytes of options (see below)
+├── username.txt           1.2: the local multiplayer username
 ├── music/                 *.mus that replace the built-in tracks (optional)
 ├── controlsprofile.dat    "MCK1" + 2 profiles × 13 actions × u16 (little endian)
 ├── spikes.txt             optional profiler log
@@ -590,19 +617,21 @@ Consequence: the animated cells must exist in `terrain.png` at those coordinates
 ├── texturepack.txt        selected texture pack (missing = Default)
 ├── cache/                 converted texture packs (<name>.bin) and default.bin
 └── worlds/
+    ├── .guestworld/       1.2: scratch folder while playing as a guest of local multiplayer (wiped each time, nothing kept)
     ├── world1 … worldN/   saved worlds (or .tempworld while a new world has never been saved)
     │   ├── meta.dat        player position/inventory/spawn/time/armor, terrain generator version …
     │   ├── name.dat        world name
-    │   ├── dim.dat bed.dat health.dat
+    │   ├── dim.dat bed.dat health.dat portals.dat   (portals.dat: portals used, per dimension, for linking — PortalLinks.cpp)
     │   ├── furnaces.dat chests.dat carts.dat boats.dat paintings.dat signs.dat wolves.dat notes.dat maps.dat minimap.dat
     │   ├── mc_chunk_<x>_<z>.dat   modified chunks only
+    │   ├── players/<name>.dat     1.2: each local multiplayer guest (inventory, health, OP, position; §19)
     │   └── DIM-1/          Nether (same set of files)
 ```
 
 `WorldSave` tracks the active folder. New worlds start in `.tempworld` and are renamed to `worldN` at first save; an existing world is played in place. On boot `recoverInterruptedSession()`
 restores or discards a leftover `.tempworld`. Deleting a world removes subfolders too (FAT `remove()` doesn't delete non-empty folders).
 
-### `options.dat` layout (41 bytes; older files are shorter and missing fields keep defaults)
+### `options.dat` layout (43 bytes; older files are shorter and missing fields keep defaults)
 
 | Byte | Field | Notes |
 |---|---|---|
@@ -624,7 +653,7 @@ restores or discards a leftover `.tempworld`. Deleting a world removes subfolder
 | 21 | spikeLog | |
 | 22 | debugCoordsOnly | |
 | 23 | oldMobSpawnLimit | 1 = original (pre-RC1) mob limits; 0 (default) = half. See `MobCull.h` for draw culling and far-AI throttling |
-| 24 | oldTerrainGenerator | 1 = NEW worlds are created with terrain generator 0 (original, plateaus); 0 (default) = current generator. Saved worlds always keep their own (see §7.7) |
+| 24 | terrainChoice | 1.2 (was oldTerrainGenerator 0/1): generator of NEW worlds, World Type button of Create New World (remembered): 0 Standard (`CURRENT_TERRAIN_GEN`, default), 1 Retro (version 0, plateaus), 2 Instant (`TERRAIN_INSTANT` = 3), 3 Superflat (`TERRAIN_SUPERFLAT` = 4). Saved worlds always keep their own (see §7.7) |
 | 25 | music | background music on/off (default on; older files without this byte keep it on) |
 | 26 | *(reserved)* | was `fastMusic` in a test build; written as 0, ignored on load |
 | 27 | musicVolume | 0..5 = 25, 50, 75, 100, 150, 200 % (default 3; values > 5 load as 3) |
@@ -641,6 +670,8 @@ restores or discards a leftover `.tempworld`. Deleting a world removes subfolder
 | 35 | pseudoCreative | 1.1 debug option: flying, no damage, nothing used up, quick breaking without drops, Throw deletes; default off |
 | 33 | lodWalls | 1.1: far-terrain walls: 0 one texture per block (default), 1 stretched, 2 off (in max: no far terrain at all, the dsi draw distance may then reach the whole render distance; in intelligent: LOD tops without walls); changing it rebuilds the LOD lists at once (`lodWallsBuilt`) |
 | 31 | frameRate30 | 1.1: 1 = 3D drawn every 2 vblanks (30 fps, default), 0 = every 3 (20 fps, as 1.0.x); the logic is always 20 Hz |
+| 41 | viewBobbing | 1.2 Video Settings (GameSettings.viewBobbing): `HandAnimations::applyViewBobbing` returns at once when off (camera and hand); default on |
+| 42 | lrJump | 1.2 debug option, experimental: L + R held together in game = jump (`main.cpp` strips L/R from the keys and calls `Controls::setForcedJump`, `gameHeld` adds KEY_A); default off |
 
 **To add an option:** add the field to `Options::Data` (+ comment), set the default in `Options::load()`, read it with an `n >= <size>` guard, write it in `Options::save()` and bump the buffer size in both places,
 then add an id in `SettingsMenu.cpp` (a grid slot in `build`, its label in `refreshButton`, its change in `change`, optionally a `hintFor` text). Always append the byte at the end.
@@ -649,9 +680,9 @@ then add an id in `SettingsMenu.cpp` (a grid slot in `build`, its label in `refr
 
 1.1, BetaGui screens in the layout of GuiOptions / GuiVideoSettings / GuiControls: a two-column grid of 124-wide buttons (x W/2−126 and W/2+2, rows 24 apart from y 24), Done (200 wide) at H−28. Every button has one id (`O_*`, `V_*`, `G_*`, `D_*`, `C_*`); `refreshButton` writes its label from `Options` (Beta `getKeyBinding` style, "Name: VALUE"), `change(id, dir, wrap)` changes the option and saves.
 - **Options:** Music (slider: OFF, 25 … 200 %) | Sound; Sensitivity (slider, 10–200 %, "*yawn*" / "HYPERSPEED!!!" at the ends) | Difficulty; Music Wait | Auto Jump; then Video Settings… | Controls…, Game Settings… | Debug Options….
-- **Video Settings:** Chunk Mode, Render (Max / Smart), LOD Walls, Fog, Frame Rate (disabled while 60 FPS is on), GUI Scale (Small / Normal / Large / Auto = values 0, 2, 3, 1), Particles.
+- **Video Settings:** Chunk Mode, Render (Max / Smart), LOD Walls, Fog, Frame Rate (disabled while 60 FPS is on), GUI Scale (Small / Normal / Large / Auto = values 0, 2, 3, 1), Particles, View Bobbing (1.2).
 - **Game Settings:** Default Seed, Custom Seed (numeric `TextKeyboard`), Live Icons (`clockCompassInvUpdate`), Inventory Map.
-- **Debug Options:** Debug Chests, Spikes Log, Debug Info, Old Mob Limit, Old Terrain, 60 FPS, Pseudo-Creative.
+- **Debug Options:** Debug Chests, Spikes Log, Debug Info, Old Mob Limit, 60 FPS, Pseudo-Creative, Keep Inventory, L+R Jump (1.2). (Old Terrain became the World Type button of Create New World in 1.2.)
 - **Controls:** Mode | Reset Profile (18 high), then the 13 actions as 44×16 key buttons with the name to their right (GuiControls), 18 apart; A on a key waits for the new button ("> X <"), a touch cancels.
 - Under the Video / Game / Debug grids, the explanation of the selected (pad) or last touched option (`hintFor`).
 - Input: touch = forward (a slider follows the stylus: `BetaGui::sliderValueAt`), A = forward (sliders one step, wrapping), L / R = back / forward, B = back. `BetaGui::Button` kind 2 is the slider (`value`, `steps`; drawn by `drawSlider` like GuiSlider: dark button, 8-px knob from the normal texture's ends); buttons lower than 20 px draw the texture's top and bottom rows.
@@ -693,3 +724,93 @@ See `README.md` for the user-facing version of this list.
 
 Code written by Claude (Anthropic) under the direction of JohanGCX, who also designed and implemented the menus exclusive to this port. Community contributions: **figuidos** (https://www.youtube.com/@figuidos) — chunk lookup and ITCM optimizations, DSi terrain caches, the normalized terrain generator (version 1), the DSi clock boost, the background music streaming (`Music.cpp`, `ImaAdpcm.h`, `tools/mkmusic.py`), the sound & music submenu, the game icon (`tools/mkicon.py`) and the sleeping suffocation fix. Game logic reference: the decompiled Beta 1.7.3 by PeytonPlayz595 (Eaglercraft).
 *Minecraft* and its assets belong to Mojang Studios. Source code is MIT licensed (see `LICENSE`); game assets are not covered by that license.
+
+---
+
+## 19. Local multiplayer (1.2)
+
+Two consoles over the DS local wireless (BlocksDS DSWiFi local mode, no router). `ROADMAP-MULTIPLAYER.md` has the design decisions and
+the history of each phase; this is how it works now.
+
+**Roles.** The **host** plays its own world and owns everything in it: blocks, liquids, redstone, pistons, random ticks, chests,
+dispensers, furnaces, dropped items, mobs, time, weather and saving. The **guest** generates terrain from the same seed and terrain
+generator (both are deterministic, that is what makes it cheap), moves its own player, and sends what it does to the host. The guest
+saves nothing (`ChunkManager::s_noSaves`, `WorldSave::beginSessionGuest` -> `.guestworld`). `Mp::isHost()` / `Mp::isGuest()` /
+`Mp::active()` / `Mp::guestPresent()` guard the code paths in `main.cpp`; the guest skips liquids, redstone, pistons, furnace ticks,
+spawners and the mob AI (its managers hold puppets).
+
+**Link (`Net`).** One 128-byte CMD (host) / REPLY (guest) frame each way per main-loop iteration: a packed header, the sender's latest
+state (lossy, latest wins) and as many reliable messages as fit (go-back-N, ordered, at most `MSG_MAX` = 72 B each). 2 s without a frame =
+disconnected. Host -> guest only: the **bulk stream** (chunk data, DATA frames of 480 B, acknowledged by byte offset, 4 KB rings) and
+**snapshots** (one unacknowledged DATA frame, latest wins: dropped items and mobs, 10 Hz alternating). Handshake: protocol version +
+username; refusals: name taken, full, other version. Bump `Net::PROTOCOL_VERSION` whenever a message or the state changes.
+
+**Player state (`PState`, 30 B, both directions).** Dimension, flags (`PF_SNEAK, PF_LOADING, PF_HURT, PF_DEAD, PF_ASLEEP, PF_RIDING,
+PF_KEEPINV` (host's Keep Inventory), `PF_PORTAL` (waiting in a portal)), held item, position (the eyes), yaw/pitch ×64, world time
+(host), swing, armor (4 bits per piece), rain/thunder (host, 0..255). `pad`: bits 0-2 bed direction + 1, bit 3 this console is a DSi,
+bit 4 (host) dsi chunk mode, bit 5 (host) the guest window is active (no tether), bit 6 (host) fast chunk mode, bit 7 waiting to respawn.
+`Mp::remote()` gives the other player (same dimension), `Mp::partner()` in any dimension, `Mp::remoteSmoothed()` for drawing.
+
+**Reliable messages** (`Multiplayer.cpp`, `M_*`): 1 WORLD (host -> guest on join: seed, generator, dimension, time, spawn, where the guest
+appears), 2 BLOCKS (changed cells: type + metadata, both ways), 3 CHECK (guest: checksum of every chunk it finishes; the host answers with
+the whole chunk through the bulk stream when its own differs or is saved), 4 BYE, 5 HIT (PvP and mob hits to the guest: damage, source,
+knockback, flags mob / explosion), 6 DROP (guest -> host: what it threw), 7 PICKUP / 8 GIVE (items), 9-12 CONT_REQ / DATA / CLOSE /
+BREAK (chests and dispensers: contents on open, slot changes both ways while open, the host spills a container the guest breaks),
+13 MOB_HIT (guest hits a mob), 14 INV / 15 INV_END (guest inventory + health, both ways), 16 BOLT (lightning), 17 FURN_REQ / 18 FURN
+(furnace slots + progress while the guest has it open), 19 MOB_USE / 20 MOB_RESULT (saddle, shears, dye, bucket, wolf items: done by
+the host, the guest uses up the item), 21 OP / 22 OP_REQ (guest's Rain / Time with OP), 23 RIDE (the pig the guest rides),
+24 TRAVEL (host went through a portal with the guest).
+
+**Blocks.** `Chunk::s_editHook` reports every change of a complete chunk outside generation. The host applies the guest's cells with
+`ChunkManager::applyCell(..., notify=true)` (neighbours react, not echoed back); the guest applies the host's quietly
+(`Chunk::s_quietRemote`). A chunk that arrives whole goes through `Chunk::remoteDataApplied` (light, occupancy, faces) and the guest
+replays the host events it logged since its check. Live cell events only go to chunks inside the guest's window (`WorldConfig::viewRadius()`
+around it); the rest is caught by the checks when the guest loads them.
+
+**Distance: the guest window.** A host allocates its chunk pool with room for a second window (`ChunkManager::s_guestWindow`, set by
+`Mp::beginHost`): each frame `main.cpp` calls `setGuestCenter(on, x, z)`, and the chunks around the guest are loaded, generated,
+simulated (random ticks too) and saved there, but get no display lists (`setInWindow` is only the host's window). A DSi host uses the
+normal modes (ds; dsi when the guest is also a DSi: about 197 chunks, ~6 MB); a DS host plays in the **fast** mode (3 × 3) for both,
+9 + 9 + 7 chunks, less than one ds window. The chunk mode is the shared preset (`Options::beginPreset`, Video Settings greys it);
+render, LOD walls and fog are each player's own. `MobCull::second()` is the guest as a second anchor: mobs spawn around either player
+(alternating, `MobCull::spawnCentre`), despawn only far from both and run at full rate near either. The 12-block tether (`Mp::TETHER`)
+only applies when no guest window exists.
+
+**Mobs (`MobSync`).** The host exports the mobs within 48 blocks of the guest (`View`: index, kind, position 1/32, angles, hurt / fire,
+death time, two kind-specific bytes) in a snapshot; the guest writes them into its managers' arrays as puppets (global index: 0-1 sheep,
+2-7 animals, 8-23 hostiles, the `SheepManager` numbering) and `MobSync::puppetTick` interpolates and animates them, so picking, drawing
+and riding work unchanged. Hostiles target the nearer player (`HostileManager::setGuest`); hits on the guest go back as `M_HIT`.
+
+**Rules.** Sleep: the night passes only with both fully asleep (`Mp::allAsleep`). Portals: a player who stood in one long enough waits
+(invulnerable, `mpPortalReady`) until the other does too; then the host travels and sends `M_TRAVEL`; the guest loads the dimension and
+appears where the host arrived (`mpFollowHost`). Leaving the Nether alone is allowed when the other player is dead there. Death in the
+Nether: Respawn waits (`GameOverScreen::setWaiting`) until the other player is out of the Nether, gone or also waiting; a dead host's
+window follows its guest. `Mp` clears its per-dimension state on any dimension change (`dimensionChanged`: the chunk being decoded is
+dropped, the pool reuses addresses). The pause menu does not freeze a shared world. OP (`Mp::setGuestOp`, host debug menu): the guest's
+`Options::beginGuestRules` keeps No Damage / Pseudo-Creative off unless OP, Keep Inventory is the host's; `options.dat` keeps the
+player's own values (`Options::save` writes them).
+
+**Guest data.** `<world>/players/<name>.dat`: `'MPLY'`, version 1, `Mp::PlayerData` (40 slots type / count / durability, health), then
+appended later (older files end earlier): OP byte, then `GuestPos {valid, dim, x, y, z, yaw}` (not kept when the guest left dead). Written
+when the guest leaves and on the host's Save; read on join (inventory sent to the guest, the position put in `M_WORLD` if it is in the
+host's dimension, otherwise the guest appears next to the host).
+
+**3-4 players (DSi host, `Net::multi`).** *Players: 2-4* (`LocalMultiplayerMenu::maxGuests`, only on a DSi) -> `Net::hostBegin(..., maxGuests)`;
+the beacon's game id bit 7 marks a multi game. Link: the CMD carries every player's state (slot 0 host, 1..3 guests, relayed by the host);
+the REPLY is the 2-player frame; host -> guest messages and bulk bytes go in one DOWN DATA frame per guest per iteration (at most 2 with
+bulk bytes per iteration; budget from tools/nifitest v4). `Net::selectGuest(g)` makes the 2-player host functions work on guest g, so
+`Mp::update` runs the host code (`updateBody`) once per guest with that guest's context (`Ctx`: its `Data`, state, name, OP, ride...)
+selected; context 0 stays selected between updates. Block changes go to every guest's table (`editHook`), lightning to all, snapshots are
+staggered, `M_PLAYERS` (25) gives the guests each other's names, a guest's PvP hit on another guest goes through the host
+(`MHit.pad` = target slot). Main-facing APIs take a guest index (`guestAt`, `guestPresentAt`, `guestOpAt`, `setGuestOpAt`, `guestNameAt`,
+`guestRideAt`, `sendMobHitToGuestAt`, `othersIn`) or iterate every context (`popMobUse`, `popContainerBreak`, `popWorldRequest`);
+`remoteCount/remoteAt/remoteMovedAt` draw up to 3 other players (SteveModel slots 1-3). `HostileManager::setGuestAt(k)` (nearest player is
+the target), `AnimalManager::setGuestRidingAt(k)`, `ChunkManager::s_guestWindows` / `setGuestCenterAt(k)` (one ds window per guest: the
+pool is 25 + 3 + 3 x 25 chunks) and `MobCull::anchorAt(k)`. Everyone plays in the ds chunk mode. Rules: `Mp::othersIn(dim)` counts the
+others there (alive / ready in a portal / dead / waiting); a guest still joining counts as not ready; a living guest in another
+dimension than its living host follows it after 2 s (safety net, also in the 2-player mode).
+
+**Adding a synced feature** (the pattern every phase followed): decide who owns it (almost always the host); the host simulates and sends
+the result (a message for events, the state or a snapshot for things that move); the guest shows it and sends requests instead of
+changing it; add the message kind at the end of the `M_*` enum, check its length and dimension on receipt, keep it ≤ `MSG_MAX`; guard
+the guest's own simulation off; and test with two melonDS instances and on real hardware (packet loss is higher there).

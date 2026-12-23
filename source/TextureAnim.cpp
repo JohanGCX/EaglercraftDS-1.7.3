@@ -4,6 +4,7 @@
 #include "Texture.h"
 #include "terrain.h"
 #include "AnimItems.h"
+#include "Profiler.h"
 #include <nds.h>
 
 namespace {
@@ -13,6 +14,8 @@ namespace {
     unsigned char* s_texture = nullptr;
     int s_vblanks = 0;
     int s_frame = 0;
+    u32 s_lastStep = 0;   // 1.2: Prof::now() of the last frame step
+    void step();
 }
 
 void TextureAnim::init() {
@@ -35,7 +38,20 @@ void TextureAnim::init() {
 void TextureAnim::onVBlank() {
     if (!s_texture && !AnimItems::itemsTexturePointer()) return;
     if (++s_vblanks < 3) return;
+    step();
+}
+
+bool TextureAnim::overdue() { return (s_texture || AnimItems::itemsTexturePointer()) && Prof::now() - s_lastStep > 33514u * 50; }
+
+void TextureAnim::catchUp() {
+    if (!s_texture && !AnimItems::itemsTexturePointer()) return;
+    step();
+}
+
+namespace {
+void step() {
     s_vblanks = 0;
+    s_lastStep = Prof::now();
     s_frame = (s_frame + 1) & (ANIM_FRAMES - 1);
     if (!s_texture) {   // sin atlas del terreno animable: solo la brujula y el reloj
         vramSetBankA(VRAM_A_LCD);
@@ -56,3 +72,4 @@ void TextureAnim::onVBlank() {
     vramSetBankA(VRAM_A_TEXTURE);
     vramSetBankD(VRAM_D_TEXTURE);
 }
+}   // namespace

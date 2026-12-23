@@ -66,6 +66,7 @@ struct Arrow {
     int ticksInGround = 0, ticksInAir = 0;
     int tileI = 0, tileJ = 0, tileK = 0;     // la celda donde quedo clavada
     double ownerX = 0.0, ownerZ = 0.0;       // de donde vino (el empuje al golpear al jugador)
+    signed char toGuest = -1;                // 1.2: shot at a guest of a local multiplayer game (its index, HostileManager::setGuest); -1 = the host
 };
 
 // EntityFireball (la bola de fuego del ghast): acelera 0,1 por tick hacia donde apunta y explota (tamano 1, con fuego) al chocar.
@@ -77,6 +78,7 @@ struct Fireball {
     double ax = 0.0, ay = 0.0, az = 0.0;     // field_9405_b / c / d: la aceleracion
     int ticksInAir = 0;                      // field_9395_l: el ghast que la lanza no la choca hasta los 25 ticks
     int life = 0;                            // seguro: se borra a los 600 ticks
+    signed char toGuest = -1;                // 1.2: shot at a guest of a local multiplayer game (its index); -1 = the host
 };
 
 #endif

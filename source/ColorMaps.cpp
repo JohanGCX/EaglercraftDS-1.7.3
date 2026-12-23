@@ -49,6 +49,19 @@ void ColorMaps::foliage(float temperature, float humidity, u8& r, u8& g, u8& b) 
     blend(s_foliage, base, u, v, r, g, b);
 }
 
+void ColorMaps::bothQ8(int temperature, int humidity, u8* grassRgb, u8* foliageRgb) {
+    if (temperature < 0) temperature = 0; else if (temperature > 256) temperature = 256;
+    if (humidity < 0) humidity = 0; else if (humidity > 256) humidity = 256;
+    humidity = (humidity * temperature) >> 8;            // ColorizerGrass: rainfall *= temperature
+    int qx = ((256 - temperature) * 8160) >> 8;          // (1 - t) * 255 * 256 / 8, as tablePos
+    int qy = ((256 - humidity) * 8160) >> 8;
+    if (qx > 8191) qx = 8191;
+    if (qy > 8191) qy = 8191;
+    const int base = ((qy >> 8) * 33 + (qx >> 8)) * 3, u = qx & 255, v = qy & 255;
+    blend(s_grass, base, u, v, grassRgb[0], grassRgb[1], grassRgb[2]);
+    blend(s_foliage, base, u, v, foliageRgb[0], foliageRgb[1], foliageRgb[2]);
+}
+
 void ColorMaps::both(float temperature, float humidity, u8* grassRgb, u8* foliageRgb) {
     int base, u, v;
     tablePos(temperature, humidity, base, u, v);

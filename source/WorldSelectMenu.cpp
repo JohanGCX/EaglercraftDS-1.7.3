@@ -170,8 +170,10 @@ void loadList() {   // GuiSelectWorld.loadSaves: newest first (SaveFormatCompara
     if (!s_list) s_list = new (std::nothrow) Entry[MAX_WORLDS];
     s_count = 0;
     if (!s_list) return;
+    bool present[MAX_WORLDS + 1];
+    WorldSave::listWorldSlots(present, MAX_WORLDS);   // 1.2: one directory read (was 100 opendir calls)
     for (int n = 1; n <= MAX_WORLDS; n++) {
-        if (!WorldSave::worldSlotExists(n)) continue;
+        if (!present[n]) continue;
         Entry& e = s_list[s_count++];
         e.num = (unsigned char)n;
         e.lastPlayed = WorldSave::readLastPlayed(n);
@@ -357,7 +359,10 @@ WorldSelectMenu::Action updateList(u32 keysDown, u32 keysHeld) {
 
 }  // namespace
 
-void WorldSelectMenu::init() { openList(); }
+void WorldSelectMenu::init(bool host) {
+    s_buttons[BTN_PLAY].label = host ? "Host Selected World" : "Play Selected World";
+    openList();
+}
 
 WorldSelectMenu::Action WorldSelectMenu::update(u32 keysDown, u32 keysHeld) {
     if (s_mode == MODE_DELETE) return updateDelete(keysDown);

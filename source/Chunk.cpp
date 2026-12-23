@@ -36,6 +36,13 @@
 // Si esas escrituras caen en un chunk vecino ya completo, no se recalcula
 // nada por bloque: el vecino recibe un único refresco completo, incremental.
 static bool s_structureGenActive = false;
+void (*Chunk::s_editHook)(int, int, int) = nullptr;
+bool Chunk::s_quietRemote = false;
+
+void Chunk::noteEditSlow(int xi, int yi, int zi) {
+    if (!generationComplete || loadStaging || s_structureGenActive) return;
+    s_editHook(chunkX * WorldConfig::SIZE_X + xi, yi, chunkZ * WorldConfig::SIZE_Z + zi);
+}
 
 // Presupuesto de TIEMPO para reconstruir bandas, compartido por todos
 // los chunks del frame (siempre se permite al menos una banda).
@@ -46,6 +53,7 @@ static bool s_rebuildDidOne = false;
 static int s_dlAllocFailFrames = 0;
 static bool s_dlRamShort = false;
 static bool s_gpuCapHit = false;    // 1.1.2: drawAll cut terrain this frame (the live GPU cap)
+static bool s_drawCut = false;      // 1.2: a chunk or band did not fit under the cap this frame: drawAll draws nothing farther (a clean edge)
 void Chunk::noteGpuCap() { s_gpuCapHit = true; }   // 1.1.2: a list did not fit in RAM this frame: adaptDetail shrinks the full-detail / draw distance   // tras un fallo de memoria, no se reintenta ninguna banda durante unos cuadros
 // 1.1: the display lists used to take the heap down to the last few KB, and then anything else that needed memory failed: the touch screen's
 // background (read from NitroFS when a world starts) came out black, the pumpkin blur and file I/O could fail. They now leave DL_HEAP_RESERVE
@@ -94,8 +102,11 @@ void Chunk::beginRebuildWindow(u32 ticks) {
     s_rebuildBudget = ticks;   // the next frame's setBudgetPercent puts the normal budget back
 }
 
+bool Chunk::drawCutThisFrame() { return s_drawCut; }
+
 void Chunk::beginRebuildFrame() {
     s_lodBuildsThisFrame = 0;
+    s_drawCut = false;
     if (s_lodFallbackFrame > s_lodFallbackMax) s_lodFallbackMax = s_lodFallbackFrame;
     s_lodFallbackFrame = 0;
     if (s_dlAllocFailFrames > 0) s_dlAllocFailFrames--;
@@ -181,6 +192,10 @@ Chunk::Chunk(int chunkX_, int chunkZ_, unsigned int seed) {
     if (s_dimension == -1) { // el Nether no tiene cuevas, lagos, árboles ni menas del terreno de la superficie: va directo a lo suyo
         cavesDone = true;
         structureGenPhase = 10; // piedra luminosa, fuego y manantiales de lava antes de dar el chunk por terminado
+    } else if (WorldConfig::fastWorld()) {   // 1.2: Superflat: only the 4 layers (generateColumn), then straight to closing.
+        cavesDone = true;                     //       Instant: its columns, then its own features (phase 11: trees, plants), then closing
+        climateReady = true;   // no climate: plains everywhere
+        structureGenPhase = WorldConfig::superflat() ? 5 : 11;
     }
 }
 
@@ -493,8 +508,17 @@ static int terrainHeightFrom(int gx, int gz, float biomeValue) {
     const float OCEAN_THRESHOLD = 0.25f;
     const float TRANSITION_WIDTH = 0.08f;
 
-    float perlinRaw = gen1 ? PerlinNoise::fbmNoise2D((float)gx * NOISE_SCALE, (float)gz * NOISE_SCALE) * TERRAIN_GEN1_RELIEF
-                           : PerlinNoise::octaveNoise2D((float)gx * NOISE_SCALE, (float)gz * NOISE_SCALE);
+    float perlinRaw;
+    if (gen1) perlinRaw = PerlinNoise::fbmNoise2D((float)gx * NOISE_SCALE, (float)gz * NOISE_SCALE) * TERRAIN_GEN1_RELIEF;
+    else {
+        // 1.2: generator 0 sits on the +-1 clamp in ~86 % of the columns (the raw noise reaches +-35). An integer estimate (error < 0.26
+        // measured; 0.6 trusted) decides those without the 6 float octaves; only columns near the clamp compute the float value, so the
+        // heights are exactly the same as before.
+        const int e = (gx > -(1 << 20) && gx < (1 << 20) && gz > -(1 << 20) && gz < (1 << 20)) ? PerlinNoise::retroOctaveQ12(gx, gz) : 0;
+        if (e > 6554) perlinRaw = 1.0f;          // > 1.6
+        else if (e < -6554) perlinRaw = -1.0f;
+        else perlinRaw = PerlinNoise::octaveNoise2D((float)gx * NOISE_SCALE, (float)gz * NOISE_SCALE);
+    }
     float noiseValue = perlinRaw;
     if (noiseValue > 1.0f) noiseValue = 1.0f;
     if (noiseValue < -1.0f) noiseValue = -1.0f;
@@ -1130,7 +1154,71 @@ void Chunk::ensureClimate() {
 }
 
 // Bioma de la Beta (temperatura y humedad -> BiomeGenBase.getBiome) y colores del pasto y de las hojas de la columna
+// 1.2: Superflat and Instant are plains everywhere; the grass and leaf colours of a plains climate (Java's plains: temperature 0.8,
+// rainfall 0.4)
+static const float FLAT_TEMP = 0.8f, FLAT_HUMID = 0.4f;
+
+// ---- 1.2: the Instant generator ----
+// The height is 2-octave value noise in integers: random heights on a lattice of 32 blocks (+-5) and of 8 blocks (+-1.5), smoothstep
+// interpolation, around sea level + 3. Pure function of the column and the seed (Noise::hashInt), so a chunk is the same whatever order
+// the chunks are generated in (needed for local multiplayer). Only a few hundred integer operations per column.
+static int instantOctave(int gx, int gz, int shift, int salt) {   // -256 .. 256
+    const int mask = (1 << shift) - 1;
+    const int cx = gx >> shift, cz = gz >> shift;
+    const int tx = ((gx & mask) << 8) >> shift, tz = ((gz & mask) << 8) >> shift;   // 0 .. 255
+    const int sx = (tx * tx * (768 - 2 * tx)) >> 16, sz = (tz * tz * (768 - 2 * tz)) >> 16;   // smoothstep, 0 .. 255
+    auto lat = [salt](int x, int z) { return (int)(Noise::hashInt(x, z, salt) & 511) - 256; };
+    const int a = lat(cx, cz), b = lat(cx + 1, cz), c = lat(cx, cz + 1), d = lat(cx + 1, cz + 1);
+    const int top = a + (((b - a) * sx) >> 8), bot = c + (((d - c) * sx) >> 8);
+    return top + (((bot - top) * sz) >> 8);
+}
+static int instantHeight(int gx, int gz) {
+    const int n = instantOctave(gx, gz, 5, 301) * 10 + instantOctave(gx, gz, 3, 302) * 3;   // x 512: +-5 and +-1.5 blocks
+    return TERRAIN_SEA_LEVEL + 3 + ((n + 256) >> 9);   // rounded, with a shift (no divide)
+}
+// Instant climate: temperature and humidity 0..256 (= 0..1) from value noise on lattices of 64 and 16 blocks. Centre and spread were
+// picked with a simulation of this noise so every Beta biome shows up (about: forest 19 %, taiga 12, rainforest 11, seasonal forest 10,
+// tundra 21, savanna 6, shrubland 6, swamp 6, plains 5, desert 5); plains, seasonal forest and rainforest need temperature >= 0.97.
+static void instantClimate(int gx, int gz, int& t, int& h) {
+    t = 190 + (((instantOctave(gx, gz, 6, 311) * 5 + instantOctave(gx, gz, 4, 312)) * 200) >> 10);
+    h = 190 + (((instantOctave(gx, gz, 6, 321) * 5 + instantOctave(gx, gz, 4, 322)) * 200) >> 10);
+    if (t < 0) t = 0; else if (t > 256) t = 256;
+    if (h < 0) h = 0; else if (h > 256) h = 256;
+}
+// The Beta's biome for that climate (Climate::biomeFor, BiomeGenBase.getBiome), from a 33 x 33 table filled once (the float is paid once)
+static BiomeType instantBiome(int t, int h) {
+    static u8 s_tab[33][33];
+    static bool s_ready = false;
+    if (!s_ready) {
+        for (int a = 0; a <= 32; a++)
+            for (int b = 0; b <= 32; b++) s_tab[a][b] = (u8)Climate::biomeFor((float)a / 32.0f, (float)b / 32.0f);
+        s_ready = true;
+    }
+    return (BiomeType)s_tab[t >> 3][h >> 3];
+}
+
+// The plains colours, looked up once (ColorMaps::both works in float)
+static void flatTints(u8* grass, u8* foliage) {
+    static u8 s_g[3], s_f[3];
+    static bool s_ready = false;
+    if (!s_ready) { ColorMaps::both(FLAT_TEMP, FLAT_HUMID, s_g, s_f); s_ready = true; }
+    for (int i = 0; i < 3; i++) { grass[i] = s_g[i]; foliage[i] = s_f[i]; }
+}
+
 void Chunk::computeColumnBiome(int xi, int zi) {
+    if (WorldConfig::instantGen()) {   // 1.2: the Instant climate (also for chunks loaded from a file)
+        const int gx = chunkX * SIZE_X + xi, gz = chunkZ * SIZE_Z + zi;
+        int t, h;
+        instantClimate(gx, gz, t, h);
+        biomeColumn[xi][zi] = instantHeight(gx, gz) < TERRAIN_SEA_LEVEL ? BiomeType::OCEAN : instantBiome(t, h);   // OCEAN: under water
+        ColorMaps::bothQ8(t, h, grassTint[xi][zi], foliageTint[xi][zi]);
+        return;
+    }
+    if (WorldConfig::superflat()) {
+        biomeColumn[xi][zi] = BiomeType::PLAINS;
+        flatTints(grassTint[xi][zi], foliageTint[xi][zi]);
+        return;
+    }
     ensureClimate();
     const int gx = chunkX * SIZE_X + xi, gz = chunkZ * SIZE_Z + zi;
     float t, h;
@@ -1198,8 +1286,197 @@ static BiomeCacheValue biomeCached(int gx, int gz, unsigned int seed, bool q12) 
 static float biomeNoiseAt(int gx, int gz, unsigned int seed) { return biomeCached(gx, gz, seed, false).f; }
 static int biomeQ12At(int gx, int gz, unsigned int seed) { return biomeCached(gx, gz, seed, true).q; }
 
+// 1.2: an Instant column: bedrock at 0, stone with single-block ores, 3 dirt and grass (desert: sand over sandstone; sand at the shore and
+// under water), water up to sea level, frozen in the cold biomes, snow on top there, and the closed caves. Ores: one hash per stone cell;
+// the shares and heights follow the Beta's (sea level 38 here instead of 64).
+void Chunk::generateInstantColumn(int xi, int zi) {
+    const int gx = chunkX * SIZE_X + xi, gz = chunkZ * SIZE_Z + zi;
+    int h = instantHeight(gx, gz);
+    if (h < 4) h = 4;
+    if (h > SIZE_Y - 12) h = SIZE_Y - 12;
+    int t, hum;
+    instantClimate(gx, gz, t, hum);
+    const BiomeType biome = instantBiome(t, hum);
+    const bool under = h < TERRAIN_SEA_LEVEL;
+    biomeColumn[xi][zi] = under ? BiomeType::OCEAN : biome;
+    ColorMaps::bothQ8(t, hum, grassTint[xi][zi], foliageTint[xi][zi]);
+    const bool desert = biome == BiomeType::DESERT;
+    const bool cold = biome == BiomeType::TUNDRA || biome == BiomeType::TAIGA;   // the snow biomes (Weather, BiomeGenBase.enableSnow)
+    const bool sandy = desert || h <= TERRAIN_SEA_LEVEL + 1;
+
+    blocks[xi][0][zi] = BlockType::BEDROCK;
+    for (int y = 1; y <= h - 4; y++) {
+        BlockType b = BlockType::STONE;
+        const unsigned r = Noise::hashInt(gx, gz, 1000 + y) & 16383u;   // a mask, not a modulo (no divide instruction on the ARM9)
+        if (r < 360) {
+            if (r < 147) b = BlockType::COAL_ORE;                                 // ~0.9 %
+            else if (r < 245) { if (y <= 38) b = BlockType::IRON_ORE; }           // ~0.6 %, below sea level
+            else if (r < 262) { if (y <= 18) b = BlockType::GOLD_ORE; }           // ~0.1 %
+            else if (r < 327) { if (y <= 10) b = BlockType::REDSTONE_ORE; }       // ~0.4 %
+            else if (r < 339) { if (y <= 10) b = BlockType::DIAMOND_ORE; }        // ~0.07 %
+            else if (y <= 18) b = BlockType::LAPIS_ORE;                           // ~0.13 %
+        }
+        blocks[xi][y][zi] = b;
+    }
+    if (desert && h - 4 >= 1) blocks[xi][h - 4][zi] = BlockType::SANDSTONE;   // ChunkProviderGenerate: sandstone under the desert sand
+    for (int y = h - 3; y < h; y++) blocks[xi][y][zi] = sandy ? BlockType::SAND : BlockType::DIRT;
+    blocks[xi][h][zi] = sandy ? BlockType::SAND : BlockType::GRASS;
+    int top = h;
+    for (int y = h + 1; y <= TERRAIN_SEA_LEVEL; y++) { blocks[xi][y][zi] = BlockType::WATER; top = y; }
+    if (under && cold) blocks[xi][TERRAIN_SEA_LEVEL][zi] = BlockType::ICE;   // the water freezes in the snow biomes
+
+    carveInstantCaves(xi, zi, gx, gz, h);
+
+    if (cold && !under && (blocks[xi][h][zi] == BlockType::GRASS || blocks[xi][h][zi] == BlockType::SAND)) {
+        blocks[xi][h + 1][zi] = BlockType::SNOW_LAYER;
+        if (h + 1 > top) top = h + 1;
+    }
+    if (top > highestGeneratedY) highestGeneratedY = top;
+}
+
+// 1.2: Instant's caves: closed tunnels at least 6 blocks under the surface, and now and then an entrance.
+//  - Two tunnel networks: a tunnel runs where a value noise on a 16-block lattice crosses zero (|n| small: winding lines), at a depth
+//    from a second, smoother noise (network 0 around y 3-16, network 1 around y 17-30). 2 to 4 blocks high, higher in the middle.
+//  - Carved cells at y <= 5 become lava, as the Beta's caves below y 10 (sea level 38 here, 64 there).
+//  - Entrances: in 1 of every 16 areas of 32 x 32 blocks, a 3 x 3 shaft from the surface down to a chamber (radius 3) at the depth of
+//    network 0, which often meets a tunnel.
+// A few dozen integer operations per column, and the tunnels stay closed, so the sky light does not flood them (cheap light).
+void Chunk::carveInstantCaves(int xi, int zi, int gx, int gz, int h) {
+    const int roof = h - 7;
+    for (int net = 0; net < 2; net++) {
+        const int n = instantOctave(gx, gz, 4, 340 + net);
+        const int a = n < 0 ? -n : n;
+        if (a >= 22) continue;
+        const int yc = (net ? 24 : 10) + ((instantOctave(gx, gz, 5, 350 + net) * 6) >> 8);
+        const int tall = a < 7 ? 4 : (a < 15 ? 3 : 2);
+        int y0 = yc - 1, y1 = yc - 2 + tall;
+        if (y1 > roof) y1 = roof;
+        if (y0 < 1) y0 = 1;
+        for (int y = y0; y <= y1; y++) blocks[xi][y][zi] = y <= 5 ? BlockType::LAVA : BlockType::AIR;
+    }
+    if (h <= TERRAIN_SEA_LEVEL + 1) return;   // no entrances at the shore or under water
+    const int cx5 = gx >> 5, cz5 = gz >> 5;
+    const unsigned e = Noise::hashInt(cx5, cz5, 360);
+    if ((e & 15u) != 0) return;
+    const int ex = (cx5 << 5) + 8 + (int)((e >> 4) & 15), ez = (cz5 << 5) + 8 + (int)((e >> 8) & 15);
+    const int dx = gx - ex, dz = gz - ez, d2 = dx * dx + dz * dz;
+    if (d2 > 9) return;
+    const int yc0 = 10 + ((instantOctave(ex, ez, 5, 350) * 6) >> 8);   // network 0's depth at the entrance
+    const int y1 = d2 <= 2 ? h : yc0 + 2;                              // the shaft goes up to the surface, the chamber is 4 high
+    for (int y = yc0 - 1; y <= y1; y++) if (y >= 1) blocks[xi][y][zi] = BlockType::AIR;
+}
+
+// 1.2: Instant's trees and plants, all inside this chunk (so nothing depends on the neighbours: the same chunk whatever the order).
+// By the biome of the chunk's middle, as ChunkProviderGenerate.populate: forests, rainforests and taiga 3 tries, seasonal forest 2,
+// swamp / shrubland / savanna 1 in 2, plains 1 in 8, desert and tundra none. Oak (WorldGenTrees' shape), birch 1 in 5 in forests,
+// spruce in the taiga; then cactus and dead bushes in the desert, and tall grass and flowers elsewhere.
+void Chunk::generateInstantFeatures(const ChunkManager* manager) {
+    (void)manager;
+    const int gx0 = chunkX * SIZE_X, gz0 = chunkZ * SIZE_Z;
+    int ct, ch;
+    instantClimate(gx0 + 3, gz0 + 3, ct, ch);
+    const BiomeType cb = instantBiome(ct, ch);
+    const unsigned cs = Noise::hashInt(chunkX, chunkZ, 400);
+    int tries = 0;
+    switch (cb) {
+        case BiomeType::FOREST: case BiomeType::RAINFOREST: case BiomeType::TAIGA: tries = 3; break;
+        case BiomeType::SEASONAL_FOREST: tries = 2; break;
+        case BiomeType::SWAMPLAND: case BiomeType::SHRUBLAND: case BiomeType::SAVANNA: case BiomeType::GENERIC: tries = (cs & 1u) ? 1 : 0; break;
+        case BiomeType::PLAINS: tries = (cs & 7u) == 0 ? 1 : 0; break;
+        default: tries = 0; break;   // desert, tundra
+    }
+    auto topOf = [this](int xi, int zi) { int y = SIZE_Y - 2; while (y > 0 && blocks[xi][y][zi] == BlockType::AIR) y--; return y; };
+    for (int t = 0; t < tries; t++) {
+        const unsigned r = Noise::hashInt(chunkX, chunkZ, 410 + t);
+        const int xi = 2 + (int)(r & 3), zi = 2 + (int)((r >> 2) & 3);
+        const int y = topOf(xi, zi);
+        if (blocks[xi][y][zi] != BlockType::GRASS) continue;
+        const bool spruce = cb == BiomeType::TAIGA;
+        const bool birch = !spruce && cb == BiomeType::FOREST && ((r >> 6) % 5u) == 0;
+        const int height = spruce ? 6 + (int)((r >> 4) & 3) : (birch ? 5 : 4) + (int)((r >> 4) % 3u);
+        if (y + height + 2 >= SIZE_Y) continue;
+        bool clear = true;   // WorldGenTrees: the space must be free (another tree of this chunk)
+        for (int dy = 1; dy <= height + 1 && clear; dy++)
+            for (int dx = -1; dx <= 1 && clear; dx++)
+                for (int dz = -1; dz <= 1 && clear; dz++)
+                    if (blocks[xi + dx][y + dy][zi + dz] != BlockType::AIR) clear = false;
+        if (!clear) continue;
+        blocks[xi][y][zi] = BlockType::DIRT;
+        const BlockType leaf = spruce ? BlockType::SPRUCE_LEAVES : (birch ? BlockType::BIRCH_LEAVES : BlockType::OAK_LEAVES);
+        const BlockType log = spruce ? BlockType::SPRUCE_LOG : (birch ? BlockType::BIRCH_LOG : BlockType::OAK_LOG);
+        const int topY = y + height + 1;   // the trunk fills y+1 .. y+height, the leaves reach y+height+1
+        auto putLeaf = [&](int lx, int ly, int lz) { BlockType& c = blocks[lx][ly][lz]; if (c == BlockType::AIR || c == BlockType::SNOW_LAYER) c = leaf; };
+        if (spruce) {   // WorldGenTaiga2, small: a leaf on top, then rings of radius 1 and 2 alternating down to 3 above the ground
+            putLeaf(xi, topY, zi);
+            for (int k = 1; topY - k >= y + 3; k++) {
+                const int ly = topY - k, rad = (k & 1) ? 1 : 2;
+                for (int dx = -rad; dx <= rad; dx++)
+                    for (int dz = -rad; dz <= rad; dz++)
+                        if (!(rad == 2 && (dx == 2 || dx == -2) && (dz == 2 || dz == -2))) putLeaf(xi + dx, ly, zi + dz);
+            }
+        } else {        // WorldGenTrees / WorldGenForest: radius 2, 2, 1, 1 from y+height-2 up, random corners
+            for (int ly = topY - 3; ly <= topY; ly++) {
+                const int k = ly - topY, rad = 1 - k / 2;
+                for (int dx = -rad; dx <= rad; dx++)
+                    for (int dz = -rad; dz <= rad; dz++) {
+                        const bool corner = (dx == rad || dx == -rad) && (dz == rad || dz == -rad);
+                        if (corner && (k == 0 || (Noise::hashInt(gx0 + xi + dx, gz0 + zi + dz, 420 + ly) & 1))) continue;
+                        putLeaf(xi + dx, ly, zi + dz);
+                    }
+            }
+        }
+        for (int dy = 1; dy <= height; dy++) blocks[xi][y + dy][zi] = log;
+        if (topY > highestGeneratedY) highestGeneratedY = topY;
+    }
+    if (cb == BiomeType::DESERT) {   // WorldGenCactus: 1-3 high on sand, with air all around (a cactus breaks next to a block)
+        for (int c = 0; c < 2; c++) {
+            const unsigned r = Noise::hashInt(chunkX, chunkZ, 440 + c);
+            const int xi = 1 + (int)(r % 6u), zi = 1 + (int)((r >> 3) % 6u);
+            const int y = topOf(xi, zi);
+            if (blocks[xi][y][zi] != BlockType::SAND || blocks[xi][y + 1][zi] != BlockType::AIR) continue;
+            const int hgt = 1 + (int)((r >> 6) % 3u);
+            if (y + hgt + 1 >= SIZE_Y) continue;
+            bool ok = true;
+            for (int dy = 1; dy <= hgt && ok; dy++)
+                if (blocks[xi - 1][y + dy][zi] != BlockType::AIR || blocks[xi + 1][y + dy][zi] != BlockType::AIR ||
+                    blocks[xi][y + dy][zi - 1] != BlockType::AIR || blocks[xi][y + dy][zi + 1] != BlockType::AIR) ok = false;
+            if (!ok) continue;
+            for (int dy = 1; dy <= hgt; dy++) blocks[xi][y + dy][zi] = BlockType::CACTUS;
+            if (y + hgt > highestGeneratedY) highestGeneratedY = y + hgt;
+        }
+    }
+    for (int xi = 0; xi < SIZE_X; xi++)
+        for (int zi = 0; zi < SIZE_Z; zi++) {
+            const int y = topOf(xi, zi);
+            if (blocks[xi][y + 1][zi] != BlockType::AIR) continue;
+            const unsigned r = Noise::hashInt(gx0 + xi, gz0 + zi, 430) & 127u;
+            const BlockType ground = blocks[xi][y][zi];
+            if (ground == BlockType::SAND) {   // desert: dead bushes (WorldGenDeadBush)
+                if (biomeColumn[xi][zi] == BiomeType::DESERT && r < 2) blocks[xi][y + 1][zi] = BlockType::DEAD_BUSH;
+                continue;
+            }
+            if (ground != BlockType::GRASS) continue;
+            const BiomeType b = biomeColumn[xi][zi];
+            const unsigned grassShare = (b == BiomeType::RAINFOREST || b == BiomeType::FOREST || b == BiomeType::SWAMPLAND || b == BiomeType::PLAINS) ? 18u
+                                      : (b == BiomeType::TAIGA || b == BiomeType::TUNDRA) ? 4u : 10u;
+            if (r < grassShare) blocks[xi][y + 1][zi] = BlockType::TALLGRASS;
+            else if (r == grassShare) blocks[xi][y + 1][zi] = BlockType::DANDELION;
+            else if (r == grassShare + 1) blocks[xi][y + 1][zi] = BlockType::ROSE;
+        }
+}
+
 void Chunk::generateColumn(int xi, int zi) {
     if (s_dimension == -1) { generateNetherColumn(xi, zi); return; }
+    if (WorldConfig::superflat()) {   // 1.2: the classic flat world: bedrock, 2 dirt, grass (y 0..3)
+        computeColumnBiome(xi, zi);
+        blocks[xi][0][zi] = BlockType::BEDROCK;
+        blocks[xi][1][zi] = BlockType::DIRT;
+        blocks[xi][2][zi] = BlockType::DIRT;
+        blocks[xi][3][zi] = BlockType::GRASS;
+        if (highestGeneratedY < 3) highestGeneratedY = 3;
+        return;
+    }
+    if (WorldConfig::instantGen()) { generateInstantColumn(xi, zi); return; }
 
     const int SEA_LEVEL = TERRAIN_SEA_LEVEL;
     const int DIRT_LAYER_DEPTH = 3;
@@ -1548,7 +1825,8 @@ void Chunk::update(const ChunkManager* manager) {
         int cols = 0;
         u32 lastColCost = 0;
         // 1.1: with a doubled budget (an iteration that neither draws nor ticks) twice the columns
-        const int colLimit = WorldConfig::genColsPerFrame() * (s_heavyBudget > HEAVY_BUDGET_TICKS ? 2 : 1);
+        const int colLimit = WorldConfig::fastWorld() ? SIZE_X * SIZE_Z   // 1.2: Instant / Superflat columns cost almost nothing: all of them
+                                                      : WorldConfig::genColsPerFrame() * (s_heavyBudget > HEAVY_BUDGET_TICKS ? 2 : 1);
         do {
             const u32 colStart = Prof::now();
             { PROFSTEP("column"); generateColumn(genXi, genZi); }
@@ -1631,6 +1909,12 @@ void Chunk::update(const ChunkManager* manager) {
         case 7: {
             PROFSTEP("dungeons");
             generateDungeons(manager);
+            structureGenPhase = 5;
+            break;
+        }
+        case 11: {   // 1.2: Instant: trees and plants in one step
+            PROFSTEP("instant features");
+            generateInstantFeatures(manager);
             structureGenPhase = 5;
             break;
         }
@@ -1830,6 +2114,7 @@ static inline bool lodSeeThrough(BlockType t) {
 bool Chunk::buildLodList(bool coarse) {
     // 1.1: built in the scratch buffer; with block walls a mountain chunk can need more, then it is built again straight into a
     // buffer of the exact size (as the bands; before, an overflow left the chunk without LOD)
+    int topMin = SIZE_Y, topMax = -1;   // 1.2: the range of the column tops, for the view test of the LOD (Chunk::draw)
     auto emit = [&](DisplayListBuilder& b) {
         // top layer of every column (-1 = none)
         int topY[SIZE_X][SIZE_Z];
@@ -1845,6 +2130,7 @@ bool Chunk::buildLodList(bool coarse) {
                 }
                 while (y >= 0 && lodSeeThrough(blocks[x][y][z])) y--;
                 topY[x][z] = y;
+                if (y >= 0) { if (y < topMin) topMin = y; if (y > topMax) topMax = y; }
             }
         const int step = coarse ? 2 : 1, cells = SIZE_X / step;
         int cellY[SIZE_X][SIZE_Z], cellX[SIZE_X][SIZE_Z], cellZ[SIZE_X][SIZE_Z];   // per cell: top layer and the column it comes from
@@ -1944,6 +2230,7 @@ bool Chunk::buildLodList(bool coarse) {
     const u32 words = b.finish();
     freeLodList();
     lodWallsBuilt = Options::get().lodWalls;
+    lodTopMin = (s16)(topMax >= 0 ? topMin : 0); lodTopMax = (s16)(topMax >= 0 ? topMax : 0);
     if (words == 0) { lodDirty = false; lodCoarse = coarse; return true; }   // vacia: no hay nada que dibujar
     u32* buf = dlHeapAllows((1 + words) * 4) ? new (std::nothrow) u32[1 + words] : nullptr;
     if (!buf) { s_dlRamShort = true; return false; }   // 1.1.2
@@ -2337,6 +2624,7 @@ void Chunk::putLiquidCell(int xi, int yi, int zi, BlockType type, int meta, cons
     if (oldType == BlockType::FIRE && type == BlockType::FIRE) { // la edad del fuego cambia: ni geometría ni luz
         liquidMetaSet(xi, yi, zi, meta);
         modified = true;
+        noteEdit(xi, yi, zi);
         return;
     }
 
@@ -2344,6 +2632,7 @@ void Chunk::putLiquidCell(int xi, int yi, int zi, BlockType type, int meta, cons
         blocks[xi][yi][zi] = type;
         liquidMetaSet(xi, yi, zi, meta);
         modified = true;
+        noteEdit(xi, yi, zi);
     } else {
         setBlockDirect(xi, yi, zi, type, manager);
         liquidMetaSet(xi, yi, zi, meta);
@@ -3230,8 +3519,26 @@ void Chunk::buildBandGeometry(DisplayListBuilder& b, int bandIndex, const ChunkM
 // hardware silently drops polygons, which shows as holes) or, in intelligent mode, when drawn frames take too long. It grows back slowly
 // when there is room again. main.cpp moves the fog with it (Renderer::setFogDistance), so the edge stays hidden.
 static float s_detailDist = 1000.0f;
+// 1.2: outer edge of the far terrain (LOD) in smart render and in the dsi far ring: it shrinks before the full-detail distance when the GPU
+// cap cuts terrain, and the fog follows it (fogDistance), so the cut chunks are inside the fog. Before, the cap skipped far LOD chunks
+// here and there and they showed as empty holes in the distance (dsi + max + stretched walls).
+static float s_farDist = 1000.0f;
 
 float Chunk::detailDistance() { return s_detailDist; }
+
+static float s_camX = 0.0f, s_camY = 0.0f, s_camZ = 0.0f;
+static bool s_camSet = false;
+void Chunk::setCullCamera(float x, float y, float z) { s_camX = x; s_camY = y; s_camZ = z; s_camSet = true; }
+
+static bool farRingActive() {   // max with the dsi window and LOD walls on: far terrain beyond the full-detail distance (Chunk::draw)
+    return Options::get().renderQuality != 1 && WorldConfig::viewRadius() >= 4 && Options::get().lodWalls != 2;
+}
+
+float Chunk::fogDistance() {
+    const float rd = WorldConfig::renderDistance();
+    float d = (Options::get().renderQuality == 1 || farRingActive()) ? s_farDist : s_detailDist;   // max: nothing beyond the draw distance
+    return d < rd ? d : rd;
+}
 
 void Chunk::adaptDetail(int gpuPolys, int gpuVerts, u32 frameTicks, bool intelligent) {
     // max: the draw distance, 9 (the fast chunk mode's) .. renderDistance. intelligent: the full-detail distance before LOD, 4,5 .. 8,5
@@ -3248,7 +3555,11 @@ void Chunk::adaptDetail(int gpuPolys, int gpuVerts, u32 frameTicks, bool intelli
     }
     static int s_lastMode = -1;
     static float s_ceilingReset = 0.0f;
-    if (s_lastMode != (int)intelligent) { s_lastMode = (int)intelligent; s_detailDist = full; s_ceilingReset = 1.0f; }
+    const float rd = WorldConfig::renderDistance();
+    const bool farActive = intelligent || farRingActive();
+    static float s_lastRd = -1.0f;
+    if (s_lastRd != rd) { s_lastRd = rd; s_farDist = rd; }
+    if (s_lastMode != (int)intelligent) { s_lastMode = (int)intelligent; s_detailDist = full; s_ceilingReset = 1.0f; s_farDist = rd; }
     if (s_detailDist > full) s_detailDist = full;
     const bool gpuFull = gpuPolys > 1900 || gpuVerts > 5700 || s_gpuCapHit;   // 1.1.2: or the live cap of drawAll had to cut terrain
     s_gpuCapHit = false;
@@ -3266,12 +3577,18 @@ void Chunk::adaptDetail(int gpuPolys, int gpuVerts, u32 frameTicks, bool intelli
     if (s_ceiling > full) s_ceiling = full;
     const bool ramShort = s_dlRamShort;   // 1.1.2: a display list did not fit in RAM (DS Lite in max: edits stayed invisible)
     s_dlRamShort = false;
-    if (gpuFull || slow || ramShort) {
+    float farFloor = s_detailDist + 8.0f;   // 1.2: the far terrain keeps at least one chunk ring beyond the full blocks
+    if (farFloor > rd) farFloor = rd;
+    if (farActive && gpuFull && !ramShort && s_farDist > farFloor) {   // 1.2: the far edge goes in first (fog over it)
+        s_farDist -= 1.0f;
+        s_hold = 150;
+    } else if (gpuFull || slow || ramShort) {
         s_detailDist -= 1.0f;
         s_ceiling = s_detailDist;
         s_hold = 150;
     } else if (gpuRoom && fast) {
         if (s_hold > 0) s_hold--;
+        else if (farActive && s_farDist < rd) s_farDist += 0.02f;   // 1.2: the far edge comes back first
         else {
             s_ceiling += 0.01f;
             s_detailDist += 0.02f;
@@ -3281,6 +3598,10 @@ void Chunk::adaptDetail(int gpuPolys, int gpuVerts, u32 frameTicks, bool intelli
     if (s_detailDist < MIN_DIST) s_detailDist = MIN_DIST;
     if (s_detailDist > full) s_detailDist = full;
     if (s_ceiling < s_detailDist) s_ceiling = s_detailDist;
+    if (!farActive || s_farDist > rd) s_farDist = rd;
+    farFloor = s_detailDist + 8.0f;
+    if (farFloor > rd) farFloor = rd;
+    if (s_farDist < farFloor) s_farDist = farFloor;
 }
 
 static inline int chunkFloorDiv(int a, int b) {
@@ -3309,6 +3630,8 @@ void Chunk::draw(float playerX, float playerY, float playerZ,
     float cdx = closestX - playerX;
     float cdz = closestZ - playerZ;
     float chunkDistSq = cdx * cdx + cdz * cdz;
+    // 1.2: the view tests use the real camera (setCullCamera), distances still the player's
+    const float camX = s_camSet ? s_camX : playerX, camY = s_camSet ? s_camY : playerY, camZ = s_camSet ? s_camZ : playerZ;
 
     // 1.1: smart render: a chunk beyond the full-detail distance (plus 4 blocks, so the edge does not flicker between the two) is drawn
     // as far terrain, so its block lists are neither built nor kept. They took the memory (~15 KB a chunk, ~430 KB in all) that the
@@ -3332,33 +3655,40 @@ void Chunk::draw(float playerX, float playerY, float playerZ,
     if (!lodMode && !farRing) {
         if (!displayListEverBuilt) return;
         if (chunkDistSq > LOD_DIST_SQ) return;   // max: the adaptive draw distance
-    } else if (farRing ? (chunkDistSq > LOD_DIST_SQ)
+    } else if (farRing ? (chunkDistSq > LOD_DIST_SQ || !displayListEverBuilt)   // 1.2: a near chunk whose block lists are not built
+                                                                               // yet (or were freed) shows its far terrain meanwhile;
+                                                                               // before it was not drawn at all: a ring of holes
                        : (chunkDistSq > LOD_DIST_SQ || (displayListDirty && !displayListEverBuilt) ||
                           (initialSkyLightPending && !displayListEverBuilt))) {
         // ----- Camino LOD: todo el chunk a la vez, solo cara superior -----
-        if (chunkDistSq > maxDistSq) return;
+        if (chunkDistSq > maxDistSq || chunkDistSq > s_farDist * s_farDist) return;   // 1.2: s_farDist, the far edge (fogDistance)
 
         {   // lista cacheada del chunk entero: una llamada en vez de recorrer las 64 columnas cada cuadro
             ProfScope lodProf(Prof::DL_LOD);
             const bool coarseNow = chunkDistSq > 14.0f * 14.0f;
-            const float ccx = (chunkMinX + chunkMaxX) * 0.5f - playerX, ccz = (chunkMinZ + chunkMaxZ) * 0.5f - playerZ;
-            if (ccx * lookDirX + ccz * lookDirZ < -6.0f) return;   // el chunk entero queda detras de la camara
-            {   // 1.1: also outside the field of view to the sides (horizontal cone of 58 degrees plus the chunk radius, like the band test)
-                const float hl2 = lookDirX * lookDirX + lookDirZ * lookDirZ;
-                if (hl2 > 0.25f) {
-                    const float invH = 1.0f / sqrtf(hl2);
-                    const float fx = lookDirX * invH, fz = lookDirZ * invH;
-                    const float along = ccx * fx + ccz * fz, side = ccx * fz - ccz * fx;
-                    if ((side < 0 ? -side : side) * 0.53f - along * 0.85f > 6.5f) return;
+            const float ccx = (chunkMinX + chunkMaxX) * 0.5f - camX, ccz = (chunkMinZ + chunkMaxZ) * 0.5f - camZ;
+            if (dlLod) {
+                // 1.2: the view test in 3D, the same 58-degree cone as the bands, on a sphere around the LOD's own height range. The 1.1 test
+                // only looked at the horizontal direction: looking down (flying), the top corners of the view reach ~77 degrees to the sides,
+                // and chunks there were left out while still in the far-terrain range: a hole between the full chunks and the far ones.
+                const float cy = gridToWorldY((lodTopMin + lodTopMax) >> 1) - camY;
+                const float halfH = (float)((lodTopMax - lodTopMin) >> 1) + 4.0f;   // + the walls going down to the neighbours
+                const float r = 6.0f + halfH;
+                const float v2 = ccx * ccx + cy * cy + ccz * ccz;
+                if (v2 > r * r) {
+                    const float d = ccx * lookDirX + cy * lookDirY + ccz * lookDirZ;
+                    const float e2 = v2 - d * d;
+                    const float e = e2 > 0.0f ? sqrtf(e2) : 0.0f;
+                    if (e * 0.53f - d * 0.85f > r) return;   // outside the cone (cos / sin of 58 degrees)
                 }
-            }
+            } else if (ccx * lookDirX + ccz * lookDirZ < -6.0f) return;   // no list yet: only the whole chunk behind the camera
             const bool canBuild = generationComplete && rebuildBandBudget && *rebuildBandBudget > 0 && s_lodBuildsThisFrame < 4 && s_dlAllocFailFrames == 0;
             const bool wallsChanged = lodWallsBuilt != Options::get().lodWalls;   // 1.1: lod walls option, applied at once
             if ((lodDirty || lodCoarse != coarseNow || wallsChanged) && canBuild) { ++s_lodBuildsThisFrame; buildLodList(coarseNow); }
             if (dlLod || (!lodDirty && lodCoarse == coarseNow)) {   // lista lista (o chunk sin nada que dibujar); si esta desactualizada se usa igual hasta poder rearmarla
                 if (dlLod) {
                     if (vertBudget) {
-                        if (*vertBudget < dlLodVerts) return;
+                        if (*vertBudget < dlLodVerts) { s_drawCut = true; return; }
                         *vertBudget -= dlLodVerts;
                     }
                     glPushMatrix();
@@ -3421,10 +3751,11 @@ void Chunk::draw(float playerX, float playerY, float playerZ,
                 float distSq = horizDistSq + dy * dy;
                 if (distSq > maxDistSq) continue;
 
-                if (distSq > NEAR_RADIUS * NEAR_RADIUS) {
-                    float forwardDot = dx * lookDirX + dy * lookDirY + dz * lookDirZ;
+                if (distSq > NEAR_RADIUS * NEAR_RADIUS) {   // 1.2: from the real camera
+                    const float vx = worldX - camX, vy = worldY - camY, vz = worldZ - camZ;
+                    const float forwardDot = vx * lookDirX + vy * lookDirY + vz * lookDirZ;
                     if (forwardDot < 0.0f) continue;
-                    if (forwardDot * forwardDot < HALF_ANGLE_COS_SQ * distSq) continue;
+                    if (forwardDot * forwardDot < HALF_ANGLE_COS_SQ * (vx * vx + vy * vy + vz * vz)) continue;
                 }
 
                 TextureCell lodTop, lodSide, lodBottom;
@@ -3459,9 +3790,9 @@ void Chunk::draw(float playerX, float playerY, float playerZ,
     const int BAND_R = 100;    // radio de una banda 8x2x8 (~5.74 bloques) + margen.
                                // Si cambiás DL_BAND_HEIGHT, este valor hay que recalcularlo.
 
-    int eyeX = (int)(playerX * 16.0f);
-    int eyeY = (int)(playerY * 16.0f);
-    int eyeZ = (int)(playerZ * 16.0f);
+    int eyeX = (int)(camX * 16.0f);
+    int eyeY = (int)(camY * 16.0f);
+    int eyeZ = (int)(camZ * 16.0f);
     int dirX = (int)(lookDirX * 256.0f);
     int dirY = (int)(lookDirY * 256.0f);
     int dirZ = (int)(lookDirZ * 256.0f);
@@ -3492,7 +3823,7 @@ void Chunk::draw(float playerX, float playerY, float playerZ,
         }
 
         const int bandVerts = dlBandVertCount[band] + dlBandVertCount2[band];
-        if (vertBudget && bandVerts > *vertBudget) continue;
+        if (vertBudget && bandVerts > *vertBudget) { s_drawCut = true; continue; }
 
         const u32 callStart = Prof::now();
         glPushMatrix();
@@ -3549,6 +3880,7 @@ void Chunk::breakBlockAt(int xi, int yi, int zi, const ChunkManager* manager) {
     const int oldMeta = liquidMetaGet(xi, yi, zi);
     blocks[xi][yi][zi] = BlockType::AIR;
     modified = true;
+    noteEdit(xi, yi, zi);
     rebuildColumnOccupancy(xi, zi);
     if (manager && generationComplete && (isRedstoneComponent(oldType) || oldType == BlockType::PISTON_HEAD)) Redstone::blockRemoved(*manager, chunkX * SIZE_X + xi, yi, chunkZ * SIZE_Z + zi, oldType, oldMeta);   // Block.onBlockRemoval
     if (manager && generationComplete && (isLeavesBlock(oldType) || oldType == BlockType::OAK_LOG || oldType == BlockType::BIRCH_LOG || oldType == BlockType::SPRUCE_LOG))
@@ -3648,6 +3980,7 @@ void Chunk::setBlockMeta(int xi, int yi, int zi, int meta, const ChunkManager* m
     if (xi < 0 || xi >= SIZE_X || yi < 0 || yi >= SIZE_Y || zi < 0 || zi >= SIZE_Z) return;
     liquidMetaSet(xi, yi, zi, meta & 15);
     if (generationComplete) modified = true;
+    noteEdit(xi, yi, zi);
     markBandRangeDirty(yi - 1, yi + 1);
 }
 
@@ -3655,6 +3988,7 @@ void Chunk::setMetaQuiet(int xi, int yi, int zi, int meta) {
     if (xi < 0 || xi >= SIZE_X || yi < 0 || yi >= SIZE_Y || zi < 0 || zi >= SIZE_Z) return;
     liquidMetaSet(xi, yi, zi, meta & 15);
     if (generationComplete) modified = true;
+    noteEdit(xi, yi, zi);
 }
 
 void Chunk::setBlockDirect(int xi, int yi, int zi, BlockType type, const ChunkManager* manager) {
@@ -3666,10 +4000,11 @@ void Chunk::setBlockDirect(int xi, int yi, int zi, BlockType type, const ChunkMa
     const int oldMeta = liquidMetaGet(xi, yi, zi);
     blocks[xi][yi][zi] = type;
     liquidMetaSet(xi, yi, zi, 0); // setBlock del original: la metadata vuelve a 0
-    if (manager && generationComplete && oldType != type && (isRedstoneComponent(oldType) || oldType == BlockType::PISTON_HEAD)) Redstone::blockRemoved(*manager, chunkX * SIZE_X + xi, yi, chunkZ * SIZE_Z + zi, oldType, oldMeta);
-    if (manager && generationComplete && !s_structureGenActive && oldType != type && (isLeavesBlock(oldType) || oldType == BlockType::OAK_LOG || oldType == BlockType::BIRCH_LOG || oldType == BlockType::SPRUCE_LOG))
+    if (manager && generationComplete && !s_quietRemote && oldType != type && (isRedstoneComponent(oldType) || oldType == BlockType::PISTON_HEAD)) Redstone::blockRemoved(*manager, chunkX * SIZE_X + xi, yi, chunkZ * SIZE_Z + zi, oldType, oldMeta);
+    if (manager && generationComplete && !s_structureGenActive && !s_quietRemote && oldType != type && (isLeavesBlock(oldType) || oldType == BlockType::OAK_LOG || oldType == BlockType::BIRCH_LOG || oldType == BlockType::SPRUCE_LOG))
         Trees::onBlockRemoved(*manager, chunkX * SIZE_X + xi, yi, chunkZ * SIZE_Z + zi, oldType);   // Block.onBlockRemoval de troncos y hojas
     if (generationComplete) modified = true;   // lo que se escribe mientras el chunk se genera (arboles, menas, lagos) sale de la semilla: no hay que guardarlo
+    noteEdit(xi, yi, zi);
 
     if (yi > highestGeneratedY) highestGeneratedY = yi;
     if (!generationComplete || s_structureGenActive) {
@@ -3719,7 +4054,7 @@ void Chunk::setBlockDirect(int xi, int yi, int zi, BlockType type, const ChunkMa
                 mayHaveEmitters = true;
                 manager->propagateBlockLight(worldX, worldY, worldZ, (u8)newEmit);
             }
-            if (isTorchBlock(type)) {
+            if (isTorchBlock(type) && !s_quietRemote) {
                 checkTorchSupport(xi, yi, zi, manager);
             }
 
@@ -4102,6 +4437,42 @@ void Chunk::recalculateFullFaceCache(const ChunkManager* manager) {
 
 // Chunk::getBlockType is now inline in Chunk.h
 
+static u32 hashBytes(u32 h, const u8* p, int n) {   // FNV-1a over 32-bit words (byte by byte if the array is not word aligned)
+    if (((uintptr_t)p & 3) == 0) {
+        const u32* w = (const u32*)p;
+        for (int i = 0; i < n / 4; i++) h = (h ^ w[i]) * 16777619u;
+    } else {
+        for (int i = 0; i < n; i += 4) h = (h ^ ((u32)p[i] | ((u32)p[i + 1] << 8) | ((u32)p[i + 2] << 16) | ((u32)p[i + 3] << 24))) * 16777619u;
+    }
+    return h;
+}
+
+u32 Chunk::checksum() const {
+    return hashBytes(hashBytes(2166136261u, rawBlocks(), RAW_BLOCKS), rawMeta(), RAW_META);
+}
+
+void Chunk::remoteDataApplied() {
+    // as continueLoad does after a file is read: light from zero, occupancy, faces, initial sky light and the emitters again
+    memset(lightData, 0, sizeof(lightData));
+    for (int xi = 0; xi < SIZE_X; xi++)
+        for (int zi = 0; zi < SIZE_Z; zi++) { columnMinY[xi][zi] = SIZE_Y; columnMaxY[xi][zi] = -1; }
+    highestGeneratedY = SIZE_Y - 1;
+    rebuildAllOccupancy();
+    mayHaveEmitters = true;
+    emitterReseedColumn = 0;
+    restartLighting();
+}
+
+void Chunk::restartLighting() {
+    beginFullFaceCacheRecalc();
+    initialSkyLightPending = true;
+    initialSkyLightXi = 0;
+    initialSkyLightZi = 0;
+    skyInitPhase = 0; skyInitDir = 0;
+    skyBaseReady = false;
+    markDisplayListDirty();
+}
+
 void Chunk::beginFullFaceCacheRecalc() {
     cacheRecalcPending = true;
     cacheRecalcXi = 0;
@@ -4115,7 +4486,8 @@ void Chunk::continueInitialSkyLight(const ChunkManager* manager) {
     if (skyInitPhase == 0) {
         // Fase A: luz 15 en línea recta hasta el primer opaco, sin inundar
         int processed = 0;
-        while (initialSkyLightXi < SIZE_X && processed < SKY_BASE_BATCH && heavyBudgetLeft()) {
+        const int baseBatch = WorldConfig::fastWorld() ? SIZE_X * SIZE_Z : SKY_BASE_BATCH;   // 1.2: the whole chunk in Instant / Superflat
+        while (initialSkyLightXi < SIZE_X && processed < baseBatch && heavyBudgetLeft()) {
             s_heavyDidOne = true;
             int xi = initialSkyLightXi, zi = initialSkyLightZi;
             int y = SIZE_Y - 1;
@@ -4149,7 +4521,9 @@ void Chunk::continueInitialSkyLight(const ChunkManager* manager) {
     // Una DIRECCIÓN por paso, no una columna entera: cada dirección inunda hasta MAX_FLOOD_STEPS_PER_CALL pasos (~10 ms) y una columna son 4
     // (los 20 a 39 ms de 'luz cielo B' del registro de picos). Si una dirección no tiene nada que inundar sale gratis y sigue con la próxima.
     int processed = 0;
-    while (initialSkyLightXi < SIZE_X && processed < SKYLIGHT_INIT_BATCH * 4 && heavyBudgetLeft()) {
+    // 1.2: Instant / Superflat: almost no height steps, so the flood is short: the whole chunk per call
+    const int floodBatch = WorldConfig::fastWorld() ? SIZE_X * SIZE_Z * 4 : SKYLIGHT_INIT_BATCH * 4;
+    while (initialSkyLightXi < SIZE_X && processed < floodBatch && heavyBudgetLeft()) {
         spreadSkyFromColumn(initialSkyLightXi, initialSkyLightZi, manager, skyInitDir);
         s_heavyDidOne = true;
         processed++;
@@ -4258,10 +4632,10 @@ void Chunk::spreadSkyFromColumn(int xi, int zi, const ChunkManager* manager, int
 
         if (nb > own) {
             // nuestra columna está iluminada donde la vecina está a oscuras
-            manager->seedSkyRange(bx, bz, own, nb);
+            manager->seedSkyRange(bx, bz, own, nb, DIRS[d][0], DIRS[d][1]);
         } else if (otherChunk && own > nb) {
             // la luz del chunk vecino entra a esta columna
-            manager->seedSkyRange(bx + DIRS[d][0], bz + DIRS[d][1], nb, own);
+            manager->seedSkyRange(bx + DIRS[d][0], bz + DIRS[d][1], nb, own, -DIRS[d][0], -DIRS[d][1]);
         }
     }
 }
@@ -4273,7 +4647,7 @@ void Chunk::continueFaceCacheRecalc(const ChunkManager* manager) {
     // Como cada columna se resuelve con operaciones de bits, un lote
     // por frame mucho más generoso (todas las columnas del chunk de
     // una sola vez, 64 en total) sigue siendo barato
-    const int COLUMN_BATCH = 16;
+    const int COLUMN_BATCH = WorldConfig::fastWorld() ? SIZE_X * SIZE_Z : 16;   // 1.2: Instant / Superflat: low, simple columns
     int processed = 0;
 
     while (processed < COLUMN_BATCH) {
@@ -4908,146 +5282,150 @@ static inline int oreFloorInt(float v) {
     return (v < (float)i) ? i - 1 : i;
 }
 
-// Una línea de n+1 esferas entre dos puntos, con radio (sin(i*pi/n)+1)*r0+1 y
-// r0 = rand * n/16. Solo se colocan los bloques que caen DENTRO del chunk destino
-// (ox, oz = su origen en bloques globales), así cada chunk puede evaluar también
-// las vetas que empiezan en sus vecinos y todas quedan completas, sin costuras.
-//   n    = tamaño de la veta (4, 8, 16 o 32: la tabla de senos usa 32/n)
-//   yBase  = se suma a la altura de origen (arcilla: arranca cerca del fondo del agua)
-//   yExtra = si es mayor que 0, se suma un segundo dado rand(yExtra) a la altura de origen
-//   srcW = ancho de un chunk (de donde sale el origen de la veta)
-//   clipW/clipD = ventana donde se colocan bloques (el chunk destino)
-// Devuelve la cantidad de pruebas de celda hechas (0 = veta descartada de entrada).
+// WorldGenMinable for generators 0 and 1: a line of n+1 spheres between two points, radius (sin(i*pi/n)+1)*r0+1 with r0 = rand * n/16.
+// Only the cells inside the destination chunk (origin ox, oz) are placed, so each chunk also evaluates the veins that start in its
+// neighbours and all of them come out whole, without seams. n = 4, 8, 16 or 32 (or 6 / 7); yBase is added to the start height (clay starts
+// near the bottom of the water); yExtra > 0 adds a second die rand(yExtra) (lapis). Returns 0 when the vein was rejected at once.
+// 1.2: oreVeinBlob for terrain generators 0 and 1 (Retro), placing exactly the same cells as the 1.0.x float version, but almost without
+// float work. Everything is first decided in 32-bit integers: the sphere centres come from the vein's integer origin (Q16, relative to the
+// destination chunk), the half radius from the same random number (Q16), and a cell compares its squared distance (Q12 -> Q24) with hr^2.
+// The float code of 1.0.x rounds its coordinates (one float ulp of the world coordinate, ~1/4096 block near the origin, more far away),
+// so a cell is decided by integers only when it is farther than a tolerance from the sphere's surface; the tolerance covers that rounding
+// (it grows with the distance from the origin), and the rare cells inside it run the 1.0.x float expressions (computed lazily, once per
+// sphere). Veins whose integer origin is clearly too far from the chunk are dropped before any float operation.
 template <typename PlaceFn>
-static int oreVeinBlob(unsigned int seed, int n, const float* sinTab, int yRange, int yExtra, int yBase, int srcX, int srcZ, int srcW,
-                        int ox, int oz, int clipW, int sizeY, int clipD,
-                        int topY, PlaceFn place) {
+static int oreVeinBlobQ(unsigned int seed, int n, const float* sinTab, const int* sinQ16, int yRange, int yExtra, int yBase,
+                        int srcX, int srcZ, int srcW, int ox, int oz, int clipW, int sizeY, int clipD, int topY, PlaceFn place) {
     OreRng rng;
     rng.s = seed | 1u;
-    for (int w = 0; w < 4; w++) rng.next(); // descarta los primeros valores
+    for (int w = 0; w < 4; w++) rng.next();
+    auto modRange = [](u32 v, int m) -> int {   // the same values as v % m (no library divide for the ranges in use)
+        switch (m) {
+            case 77: return (int)umodc<77>(v);
+            case 39: return (int)umodc<39>(v);
+            case 19: return (int)umodc<19>(v);
+            case 17: return (int)umodc<17>(v);
+            case 16: return (int)(v & 15u);
+            default: return (int)(v % (unsigned)m);
+        }
+    };
+    const int angleIdx = (int)(rng.next() & 31u);
+    const int cxi = srcX * srcW + (int)(rng.next() & (unsigned)(srcW - 1));   // srcW = 8 (a power of two: the same as %)
+    const int czi = srcZ * srcW + (int)(rng.next() & (unsigned)(srcW - 1));
+    int baseY = yBase + modRange(rng.next(), yRange);
+    if (yExtra > 0) baseY += modRange(rng.next(), yExtra);
+    const int y1i = baseY + (int)umodc<3>(rng.next()) + 2;
+    const int y2i = baseY + (int)umodc<3>(rng.next()) + 2;
 
-    int angleIdx = (int)(rng.next() % 32u);
-    float sn = ORE_SIN32[angleIdx];
-    float cs = ORE_COS32[angleIdx];
-    float half = (float)n * 0.125f; // n / 8
+    // integer rejection, before any float: the float test below can only reject these too
+    const int R = (n + (n + 8) / 2 + 7) / 8 + 1;   // ceil(n/8 + (n/8 + 1)/2) + 1
+    if (cxi + R < ox || cxi - R >= ox + clipW || czi + R < oz || czi - R >= oz + clipD) return 0;
+    {
+        const int ymin = y1i < y2i ? y1i : y2i;
+        if (ymin - (n + 8 + 15) / 16 > topY) return 0;   // floor(ymin - (n/8 + 1)/2) > topY, exact
+    }
 
-    float cx = (float)(srcX * srcW + (int)(rng.next() % (unsigned)srcW));
-    float cz = (float)(srcZ * srcW + (int)(rng.next() % (unsigned)srcW));
-    int baseY = yBase + (int)(rng.next() % (unsigned)yRange);
-    if (yExtra > 0) baseY += (int)(rng.next() % (unsigned)yExtra);   // dos dados (lapislazuli): la altura se concentra en el medio
+    // the 1.0.x vein values (exact rejection test, and the float fallback)
+    const float sn = ORE_SIN32[angleIdx], cs = ORE_COS32[angleIdx];
+    const float half = (float)n * 0.125f;
+    const float cx = (float)cxi, cz = (float)czi;
+    const float x1 = cx + sn * half, x2 = cx - sn * half;
+    const float z1 = cz + cs * half, z2 = cz - cs * half;
+    const float y1 = (float)y1i, y2 = (float)y2i;
+    {
+        const float rMaxHalf = ((float)n * 0.125f + 1.0f) * 0.5f;
+        const float xmin = x1 < x2 ? x1 : x2, xmax = x1 < x2 ? x2 : x1;
+        const float zmin = z1 < z2 ? z1 : z2, zmax = z1 < z2 ? z2 : z1;
+        const float ymin = y1 < y2 ? y1 : y2;
+        if (oreFloorInt(xmax + rMaxHalf) < ox || oreFloorInt(xmin - rMaxHalf) >= ox + clipW) return 0;
+        if (oreFloorInt(zmax + rMaxHalf) < oz || oreFloorInt(zmin - rMaxHalf) >= oz + clipD) return 0;
+        if (oreFloorInt(ymin - rMaxHalf) > topY) return 0;
+    }
 
-    float x1 = cx + sn * half, x2 = cx - sn * half;
-    float z1 = cz + cs * half, z2 = cz - cs * half;
-    float y1 = (float)(baseY + (int)(rng.next() % 3u) + 2);
-    float y2 = (float)(baseY + (int)(rng.next() % 3u) + 2);
-
-    // Descarte rápido: radio máximo posible = ((2n/16)+1)/2
-    float rMaxHalf = ((float)n * 0.125f + 1.0f) * 0.5f;
-    float xmin = x1 < x2 ? x1 : x2, xmax = x1 < x2 ? x2 : x1;
-    float zmin = z1 < z2 ? z1 : z2, zmax = z1 < z2 ? z2 : z1;
-    float ymin = y1 < y2 ? y1 : y2;
-    if (oreFloorInt(xmax + rMaxHalf) < ox || oreFloorInt(xmin - rMaxHalf) >= ox + clipW) return 0;
-    if (oreFloorInt(zmax + rMaxHalf) < oz || oreFloorInt(zmin - rMaxHalf) >= oz + clipD) return 0;
-    if (oreFloorInt(ymin - rMaxHalf) > topY) return 0; // toda la veta por encima del terreno
-
-    int tests = 0;
-
-    // 1.1: most spheres of a vein that starts in a neighbour chunk lie outside this chunk. A cheap integer estimate of the centre (24.8
-    // fixed point) with a margin of a block more than the largest radius skips them before any float work; the random number of the
-    // sphere is still drawn, so the spheres that are computed are exactly the same as before.
-    const int fx1 = (int)(x1 * 256.0f), fx2 = (int)(x2 * 256.0f), fz1 = (int)(z1 * 256.0f), fz2 = (int)(z2 * 256.0f);
-    const int rFix = (int)(rMaxHalf * 256.0f) + 512;
-    const int clipX0 = ox * 256 - rFix, clipX1 = (ox + clipW) * 256 + rFix;
-    const int clipZ0 = oz * 256 - rFix, clipZ1 = (oz + clipD) * 256 + rFix;
+    // Q16 end points relative to the chunk (sn * half is the only float product)
+    const int sxQ = (int)(sn * half * 65536.0f), szQ = (int)(cs * half * 65536.0f);
+    const int X1 = (cxi - ox) * 65536 + sxQ, X2 = (cxi - ox) * 65536 - sxQ;
+    const int Z1 = (czi - oz) * 65536 + szQ, Z2 = (czi - oz) * 65536 - szQ;
+    const int Y1 = y1i * 65536, Y2 = y2i * 65536;
+    auto lerpQ = [n](int a, int b, int i) -> int {   // a + (b - a) * i / n, |b - a| <= 8 blocks
+        const int v = (b - a) * i;
+        switch (n) {
+            case 6: return a + sdivc<6>(v);
+            case 7: return a + sdivc<7>(v);
+            case 8: return a + (v >> 3);
+            case 16: return a + (v >> 4);
+            case 32: return a + (v >> 5);
+            default: return a + v / n;
+        }
+    };
+    // coordinate error in Q12: the float rounding of the 1.0.x centre (one ulp of the largest world coordinate), the Q12 rounding of a
+    // distance, the integer interpolation, plus margin
+    int m = (cxi < 0 ? -cxi : cxi);
+    { const int mz = czi < 0 ? -czi : czi; if (mz > m) m = mz; }
+    m += 8;
+    int bits = 0;
+    while ((m >> bits) != 0) bits++;   // m < 2^bits: float ulp = 2^(bits - 24) blocks
+    const int ulpQ16 = bits > 8 ? 1 << (bits - 8) : 1;
+    const int ecQ12 = ((ulpQ16 * 2 + 15) >> 4) + 2;
 
     for (int i = 0; i <= n; i++) {
-        {
-            const int ax = fx1 + (fx2 - fx1) * i / n, az = fz1 + (fz2 - fz1) * i / n;
-            if (ax < clipX0 || ax > clipX1 || az < clipZ0 || az > clipZ1) { rng.next(); continue; }
-        }
-        float t = (float)i / (float)n;
-        float ccx = x1 + (x2 - x1) * t;
-        float ccy = y1 + (y2 - y1) * t;
-        float ccz = z1 + (z2 - z1) * t;
-
-        float r0 = (float)(rng.next() & 0xFFFFu) * (1.0f / 65536.0f) * (float)n * 0.0625f; // rand * n/16
-        float r = (sinTab[i] + 1.0f) * r0 + 1.0f;   // sinTab[i] = sin(i * pi / n)
-        float hr = r * 0.5f;
-        float inv = 1.0f / hr;
-
-        int minX = oreFloorInt(ccx - hr), maxX = oreFloorInt(ccx + hr);
-        int minY = oreFloorInt(ccy - hr), maxY = oreFloorInt(ccy + hr);
-        int minZ = oreFloorInt(ccz - hr), maxZ = oreFloorInt(ccz + hr);
-
-        if (minX < ox) minX = ox;
-        if (maxX > ox + clipW - 1) maxX = ox + clipW - 1;
-        if (minZ < oz) minZ = oz;
-        if (maxZ > oz + clipD - 1) maxZ = oz + clipD - 1;
+        const u32 u = rng.next() & 0xFFFFu;   // every sphere draws its random number, as in 1.0.x
+        const int ccx = lerpQ(X1, X2, i), ccy = lerpQ(Y1, Y2, i), ccz = lerpQ(Z1, Z2, i);   // Q16
+        // hr = ((sin + 1) * u * n / 2^20 + 1) / 2, Q16
+        const int hrQ = (int)((((long long)(sinQ16[i] + 65536) * (long long)(u * (u32)n)) >> 20) + 65536) >> 1;
+        int minX = ((ccx - hrQ) >> 16) - 1, maxX = ((ccx + hrQ) >> 16) + 1;
+        int minZ = ((ccz - hrQ) >> 16) - 1, maxZ = ((ccz + hrQ) >> 16) + 1;
+        int minY = ((ccy - hrQ) >> 16) - 1, maxY = ((ccy + hrQ) >> 16) + 1;
+        if (minX < 0) minX = 0;
+        if (maxX > clipW - 1) maxX = clipW - 1;
+        if (minZ < 0) minZ = 0;
+        if (maxZ > clipD - 1) maxZ = clipD - 1;
         if (minY < 0) minY = 0;
         if (maxY > sizeY - 1) maxY = sizeY - 1;
-
         if (minX > maxX || minY > maxY || minZ > maxZ) continue;
-        const int ny = maxY - minY + 1, nz = maxZ - minZ + 1;   // a sphere is at most 6 cells wide (n <= 32)
-        if (ny > 16 || nz > 16) continue;
-        // 1.1: every cell is first decided in integer arithmetic. The sphere centre and 1/hr are turned into fixed point once (Q16 and Q24,
-        // 64-bit products); the squared distances come out in Q24 with an error below 2^-9 against the float values of 1.0.x. A cell whose
-        // sum is farther than 2^-8 from 1 is clearly inside or outside; only cells closer than that to the surface of the sphere compute the
-        // float expressions of 1.0.x (lazily, once per sphere), so the placed cells are exactly the same. Before, every sphere paid about 80
-        // software float operations for its tables even when no cell was near the border.
-        const int ONE = 1 << 24, EPS = 1 << 16;
-        const long long cxQ = (long long)(ccx * 65536.0f), cyQ = (long long)(ccy * 65536.0f), czQ = (long long)(ccz * 65536.0f);
-        const long long invQ = (long long)(inv * 16777216.0f);
-        auto sqQ = [&](int cell, long long cQ) -> int {   // ((cell + 0,5 - c) * inv)^2 in Q24, clamped to 4
-            const long long diff = (long long)cell * 65536 + 32768 - cQ;   // Q16
-            const long long d = (diff * invQ) >> 16;                        // Q24
-            const long long d2 = (d * d) >> 24;                             // Q24
-            return d2 > (4LL << 24) ? (4 << 24) : (int)d2;
-        };
-        int dy2Fix[16], dz2Fix[16];
-        for (int y = 0; y < ny; y++) dy2Fix[y] = sqQ(minY + y, cyQ);
-        for (int z = 0; z < nz; z++) dz2Fix[z] = sqQ(minZ + z, czQ);
-        float dy2Tab[16], dz2Tab[16];
-        bool haveTabs = false;
-        auto floatTabs = [&]() {   // the 1.0.x float values, only when a border cell needs them
-            if (haveTabs) return;
-            haveTabs = true;
-            for (int y = 0; y < ny; y++) { float dy = ((float)(minY + y) + 0.5f - ccy) * inv; dy2Tab[y] = dy * dy; }
-            for (int z = 0; z < nz; z++) { float dz = ((float)(minZ + z) + 0.5f - ccz) * inv; dz2Tab[z] = dz * dz; }
-        };
+        const int ny = maxY - minY + 1, nz = maxZ - minZ + 1;   // <= 8
+        const int hr12 = hrQ >> 4;
+        const int hr2 = hr12 * hr12;                                       // Q24
+        const int tol = hr12 * (6 * ecQ12 + 3 * 2) + 4 * ecQ12 * ecQ12 + 64;   // + the error of hr (2 in Q12)
+        const int lo = hr2 - tol, hi = hr2 + tol;
+        int dy2[8], dz2[8];
+        for (int y = 0; y < ny; y++) { const int d = (((minY + y) << 16) + 32768 - ccy) >> 4; dy2[y] = d * d; }
+        for (int z = 0; z < nz; z++) { const int d = (((minZ + z) << 16) + 32768 - ccz) >> 4; dz2[z] = d * d; }
+        bool haveF = false;
+        float fcx = 0.0f, fcy = 0.0f, fcz = 0.0f, inv = 0.0f;
         for (int x = minX; x <= maxX; x++) {
-            const int dx2Fix = sqQ(x, cxQ);
-            bool haveDx = false;
-            float dx2 = 0.0f;
-            auto floatDx = [&]() { if (!haveDx) { haveDx = true; float dx = ((float)x + 0.5f - ccx) * inv; dx2 = dx * dx; } };
-            if (dx2Fix > ONE + EPS) continue;                                    // dx2 >= 1 for sure
-            if (dx2Fix >= ONE - EPS) { floatDx(); if (dx2 >= 1.0f) continue; }   // near the border: the 1.0.x test
+            const int dx = ((x << 16) + 32768 - ccx) >> 4, dx2 = dx * dx;
+            if (dx2 > hi) continue;
             for (int y = 0; y < ny; y++) {
-                const int dxyFix = dx2Fix + dy2Fix[y];
-                if (dxyFix > ONE + EPS) continue;                       // dxy2 >= 1 for sure
-                bool haveDxy = false;
-                float dxy2 = 0.0f;
-                if (dxyFix >= ONE - EPS) {                              // near the border: the 1.0.x test
-                    floatDx(); floatTabs();
-                    dxy2 = dx2 + dy2Tab[y];
-                    haveDxy = true;
-                    if (dxy2 >= 1.0f) continue;
-                }
+                const int dxy2 = dx2 + dy2[y];
+                if (dxy2 > hi) continue;
                 for (int z = 0; z < nz; z++) {
-                    tests++;
-                    const int sum = dxyFix + dz2Fix[z];
+                    const int s = dxy2 + dz2[z];
                     bool inside;
-                    if (sum < ONE - EPS) inside = true;
-                    else if (sum > ONE + EPS) inside = false;
-                    else {
-                        if (!haveDxy) { floatDx(); floatTabs(); dxy2 = dx2 + dy2Tab[y]; haveDxy = true; }
-                        inside = dxy2 + dz2Tab[z] < 1.0f;
+                    if (s < lo) inside = true;
+                    else if (s > hi) inside = false;
+                    else {   // near the surface: the 1.0.x float test
+                        if (!haveF) {
+                            haveF = true;
+                            const float t = (float)i / (float)n;
+                            fcx = x1 + (x2 - x1) * t;
+                            fcy = y1 + (y2 - y1) * t;
+                            fcz = z1 + (z2 - z1) * t;
+                            const float r0 = (float)u * (1.0f / 65536.0f) * (float)n * 0.0625f;
+                            const float r = (sinTab[i] + 1.0f) * r0 + 1.0f;
+                            inv = 1.0f / (r * 0.5f);
+                        }
+                        const float fdx = ((float)(ox + x) + 0.5f - fcx) * inv;
+                        const float fdy = ((float)(minY + y) + 0.5f - fcy) * inv;
+                        const float fdz = ((float)(oz + minZ + z) + 0.5f - fcz) * inv;
+                        inside = fdx * fdx + fdy * fdy + fdz * fdz < 1.0f;
                     }
-                    if (inside) place(x - ox, minY + y, minZ + z - oz);
+                    if (inside) place(x, minY + y, minZ + z);
                 }
             }
         }
     }
-    return tests;
+    return 1;
 }
 
 // 1.1, terrain generator 2: the same veins (WorldGenMinable shape: a line of n+1 spheres of radius (sin(i*pi/n)+1)*r0+1) in integer
@@ -5152,15 +5530,21 @@ void Chunk::generateOres(const ChunkManager* manager, int startAttempt, int& out
     // Alturas: carbon, hierro y oro escaladas al nivel del mar de este terreno (38 en vez de 63); redstone, diamante y lapislazuli quedan
     // junto a la bedrock, sin escalar, como el diamante.
     static float sinTab16[17], sinTab8[9], sinTab32[33];             // sin(i * pi / n), a partir de la tabla de 32 pasos
+    static const float sinTab7[8] = { 0.000000f, 0.433884f, 0.781831f, 0.974928f, 0.974928f, 0.781831f, 0.433884f, 0.000000f };
+    static const float sinTab6[7] = { 0.000000f, 0.500000f, 0.866025f, 1.000000f, 0.866025f, 0.500000f, 0.000000f };
+    static int sinQ16_16[17], sinQ16_8[9], sinQ16_32[33], sinQ16_7[8], sinQ16_6[7];   // 1.2: the same values in Q16 (oreVeinBlobQ)
     static bool sinInit = false;
     if (!sinInit) {
         for (int i = 0; i <= 16; i++) sinTab16[i] = ORE_SIN32[i * 2];
         for (int i = 0; i <= 8; i++)  sinTab8[i] = ORE_SIN32[i * 4];
         for (int i = 0; i <= 32; i++) sinTab32[i] = ORE_SIN32[i];
+        for (int i = 0; i <= 16; i++) sinQ16_16[i] = (int)(sinTab16[i] * 65536.0f);
+        for (int i = 0; i <= 8; i++)  sinQ16_8[i] = (int)(sinTab8[i] * 65536.0f);
+        for (int i = 0; i <= 32; i++) sinQ16_32[i] = (int)(sinTab32[i] * 65536.0f);
+        for (int i = 0; i <= 7; i++)  sinQ16_7[i] = (int)(sinTab7[i] * 65536.0f);
+        for (int i = 0; i <= 6; i++)  sinQ16_6[i] = (int)(sinTab6[i] * 65536.0f);
         sinInit = true;
     }
-    static const float sinTab7[8] = { 0.000000f, 0.433884f, 0.781831f, 0.974928f, 0.974928f, 0.781831f, 0.433884f, 0.000000f };
-    static const float sinTab6[7] = { 0.000000f, 0.500000f, 0.866025f, 1.000000f, 0.866025f, 0.500000f, 0.000000f };
 
     enum OreKind { KIND_NORMAL, KIND_CLAY };   // la arcilla solo reemplaza arena bajo el agua
     struct OreDef { BlockType type; int size; int yRange; int yExtra; int count; int odds; const float* sinTab; int yBase; OreKind kind; };
@@ -5234,7 +5618,9 @@ void Chunk::generateOres(const ChunkManager* manager, int startAttempt, int& out
             }
             continue;
         }
-        int tests = oreVeinBlob(seed, def.size, def.sinTab, def.yRange, def.yExtra, def.yBase,
+        const int* sinQ = def.sinTab == sinTab16 ? sinQ16_16 : def.sinTab == sinTab8 ? sinQ16_8 : def.sinTab == sinTab7 ? sinQ16_7 :
+                          def.sinTab == sinTab6 ? sinQ16_6 : sinQ16_32;
+        int tests = oreVeinBlobQ(seed, def.size, def.sinTab, sinQ, def.yRange, def.yExtra, def.yBase,
                                 srcX, srcZ, SIZE_X,
                                 chunkX * SIZE_X, chunkZ * SIZE_Z, SIZE_X, SIZE_Y, SIZE_Z,
                                 highestGeneratedY,

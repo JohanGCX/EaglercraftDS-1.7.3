@@ -107,7 +107,9 @@ namespace {
 
     void scheduleNext() {
         int lvl = Options::get().musicWait; if (lvl < 0 || lvl > 2) lvl = 1;
-        const u32 s = WAIT_MIN_S[lvl] + (u32)rand() % WAIT_RAND_S[lvl];
+        static bool s_first = true;   // 1.2: the first track after booting starts soon (2-6 s), so the title screen has its music
+        const u32 s = s_first ? 2 + (u32)rand() % 5u : WAIT_MIN_S[lvl] + (u32)rand() % WAIT_RAND_S[lvl];
+        s_first = false;
         s_nextStart = s_now + secondsToTicks(s);
         s_waitLevel = lvl;
         s_waiting = true;
@@ -227,7 +229,10 @@ void Music::stopRecordAt(int gx, int gy, int gz) {
 
 void Music::update(bool inGame) {
     tickClock();
-    const bool sound = inGame && Options::get().sound;
+    // 1.2: the background music also plays in the menus (SoundManager does, the title screen included); a jukebox record belongs to its
+    // world, so it stops when the game leaves it
+    if (!inGame && s_record) finishTrack();
+    const bool sound = Options::get().sound;
     const bool want = sound && (Options::get().music || s_record);   // un disco suena aunque la musica de fondo este apagada (no si el sonido lo esta)
     if (!want) {
         if (s_channel >= 0 || s_file) { stopChannel(); closeFile(); s_eof = false; }

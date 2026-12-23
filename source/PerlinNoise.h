@@ -14,6 +14,9 @@ public:
     // directly. Same permutation table, gradients and fade curve as generateNoise3D at z = 0, so the terrain has the same shape; only the
     // rounding differs. No float at all (a column was ~25000 instructions of software float, now ~1500 of integers).
     static int terrainReliefQ12(int gx, int gz);
+    // 1.2: an integer estimate of octaveNoise2D(gx * 0.2f, gz * 0.2f) in Q12 (terrain generator 0, Retro). Measured error below 0.26
+    // over 60 million columns (|gx|, |gz| < 2^20); terrainHeightFrom only trusts it far from the +-1 clamp.
+    static int retroOctaveQ12(int gx, int gz);
 
 private:
     static int permutations[512];

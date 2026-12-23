@@ -1,3 +1,4 @@
+#include "BetaGui.h"
 #include "HotbarIcons.h"
 #include "Minimap.h"
 #include "Profiler.h"
@@ -25,74 +26,10 @@ static void drawSlotIcon(int slotIndex, BlockType type) { IconDraw::draw(s_fb, 4
 // 1.1.1: the Beta selection box (SlotSelector.h) around the selected slot's 24 x 24 icon
 static void drawSelectionBox(int slotIndex) { SlotSelector::draw(s_fb, 4 + slotIndex * 28, 4); }
 
-// Fuente numérica propia, 4x6 píxeles por dígito (bits: 1=encendido)
-static const unsigned char digitFont[10][6] = {
-    {0b0110, 0b1001, 0b1001, 0b1001, 0b1001, 0b0110}, // 0
-    {0b0010, 0b0110, 0b0010, 0b0010, 0b0010, 0b0111}, // 1
-    {0b0110, 0b1001, 0b0001, 0b0010, 0b0100, 0b1111}, // 2
-    {0b1111, 0b0001, 0b0110, 0b0001, 0b1001, 0b0110}, // 3
-    {0b0001, 0b0011, 0b0101, 0b1001, 0b1111, 0b0001}, // 4
-    {0b1111, 0b1000, 0b1110, 0b0001, 0b1001, 0b0110}, // 5
-    {0b0011, 0b0100, 0b1000, 0b1110, 0b1001, 0b0110}, // 6
-    {0b1111, 0b0001, 0b0010, 0b0100, 0b0100, 0b0100}, // 7
-    {0b0110, 0b1001, 0b0110, 0b1001, 0b1001, 0b0110}, // 8
-    {0b0110, 0b1001, 0b0111, 0b0001, 0b0010, 0b1100}, // 9
-};
 
-static void drawDigit(u16* fb, int digit, int px, int py, u16 color) {
-    if (digit < 0 || digit > 9) return;
 
-    for (int row = 0; row < 6; row++) {
-        unsigned char bits = digitFont[digit][row];
-        for (int col = 0; col < 4; col++) {
-            if (bits & (1 << (3 - col))) {
-                int x = px + col;
-                int y = py + row;
-                if (x >= 0 && x < 256 && y >= 0 && y < 192) {
-                    fb[y * 256 + x] = color;
-                }
-            }
-        }
-    }
-}
-
-static void drawSlotCount(int slotIndex, int count) {
-    if (count <= 1) return; // fiel al original: no se muestra si es 1
-
-    u16* fb = s_fb;
-    u16 white = RGB15(31, 31, 31) | BIT(15);
-    u16 black = RGB15(0, 0, 0) | BIT(15);
-
-    // Convertimos el número a dígitos individuales (máximo 2 dígitos
-    // por ahora, ya que no tenemos límite de stack todavía)
-    int digits[3];
-    int numDigits = 0;
-    int temp = count;
-    do {
-        digits[numDigits++] = temp % 10;
-        temp /= 10;
-    } while (temp > 0 && numDigits < 3);
-
-    const int DIGIT_WIDTH = 5; // 4px de dígito + 1px de espacio
-    int textWidth = numDigits * DIGIT_WIDTH - 1;
-
-    int slotRight = 4 + slotIndex * 28 + 24;
-    int slotBottom = 4 + 24;
-
-    int startX = slotRight - textWidth;
-    int startY = slotBottom - 6;
-
-    // Sombra negra (1px abajo/derecha) para legibilidad, estilo clásico
-    for (int i = numDigits - 1; i >= 0; i--) {
-        int digit = digits[i];
-        int dx = startX + (numDigits - 1 - i) * DIGIT_WIDTH;
-        drawDigit(fb, digit, dx + 1, startY + 1, black);
-    }
-    for (int i = numDigits - 1; i >= 0; i--) {
-        int digit = digits[i];
-        int dx = startX + (numDigits - 1 - i) * DIGIT_WIDTH;
-        drawDigit(fb, digit, dx, startY, white);
-    }
+static void drawSlotCount(int slotIndex, int count) {   // 1.2: the Beta font (BetaGui::drawItemCount)
+    BetaGui::drawItemCount(s_fb, 4 + slotIndex * 28, 4, 24, count);
 }
 
 static void drawDurabilityBar(int slotX, int slotY, int size, int durability, int maxDurability) {

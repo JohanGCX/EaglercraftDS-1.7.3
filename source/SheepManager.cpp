@@ -119,6 +119,8 @@ void SheepManager::explosionDamage(const ChunkManager& cm, double ex, double ey,
     }
 }
 
+Sheep* SheepManager::sheepArray() { return s_sheep; }
+
 void SheepManager::setActive(bool active) { HostileManager::setExplosionListener(&SheepManager::explosionDamage); s_enabled = active; AnimalManager::setActive(active); HostileManager::setNether(!active); HostileManager::setActive(true); }   // los hostiles van en las dos dimensiones
 
 int SheepManager::count() {
@@ -167,7 +169,7 @@ static void tickImpl(const ChunkManager& cm, float px, float py, float pz, bool 
         Sheep& s = s_sheep[i];
         if (!s.active) continue;
         if (!(fabs(s.x) < 1.0e6 && fabs(s.z) < 1.0e6 && s.y > -20.0 && s.y < 200.0)) { s.active = false; continue; }   // coordenadas rotas (NaN o fuera del mundo): ocupaban un cupo para siempre
-        if (SheepAI::shouldDespawn(s, w, pcx, pcz)) { s.active = false; continue; }   // fuera de los 9 chunks: se borra al instante
+        if (SheepAI::shouldDespawn(s, w, pcx, pcz) && MobCull::farFromAnchors([&](int cx, int cz) { return SheepAI::shouldDespawn(s, w, cx, cz); })) { s.active = false; continue; }   // fuera de los 9 chunks: se borra al instante
         if (s.hs.health > 0 && s.hs.hurtTime == 0 && MobCull::skipFar(s.x, s.z, (double)px, (double)pz, i)) { MobCull::freeze(s); ++alive; continue; }   // far: AI every other tick
         SheepAI::tick(s, w, s_rng, pl);
         if (s.active) Partial::mobWalked(cm, s);   // pisotea la tierra de cultivo
@@ -183,10 +185,14 @@ static void tickImpl(const ChunkManager& cm, float px, float py, float pz, bool 
     if (alive < sheepCap && --s_spawnTimer <= 0) {
         s_spawnTimer = 300 + s_rng.nextInt(200);   // un intento cada 15 a 25 segundos
         double x, y, z;
-        if (SheepAI::findSpawn(w, s_rng, pcx, pcz, (double)px, (double)pz, x, y, z)) {
+        float spx = px, spy = py, spz = pz;
+        MobCull::spawnCentre(spx, spy, spz);   // 1.2: around the guest every other time
+        (void)spy;
+        const int scx = SheepAI::chunkOf(spx), scz = SheepAI::chunkOf(spz);
+        if (SheepAI::findSpawn(w, s_rng, scx, scz, (double)spx, (double)spz, x, y, z)) {
             const double fx = x, fy = y, fz = z;
             for (int member = 0; member < 4; member++) {   // una manada de hasta 4 (getMaxSpawnedInChunk); caben las que dejen los 2 cupos
-                if (member > 0 && !AnimalAI::packSpot(w, s_rng, (int)floor(fx), AnimalAI::cellY(fy), (int)floor(fz), (double)px, (double)pz, x, y, z)) break;
+                if (member > 0 && !AnimalAI::packSpot(w, s_rng, (int)floor(fx), AnimalAI::cellY(fy), (int)floor(fz), (double)spx, (double)spz, x, y, z)) break;
                 int slot = -1, nowAlive = 0;
                 for (int i = 0; i < MAX_SHEEP; i++) if (s_sheep[i].active) ++nowAlive;
                 if (nowAlive >= sheepCap) break;

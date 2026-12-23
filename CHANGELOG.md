@@ -2,6 +2,116 @@
 
 All notable changes to *Minecraft: Nintendo DS Edition* (Eaglercraft Beta 1.7.3 — Nintendo DS Port).
 
+## 1.2
+
+### Added
+- **Superflat worlds**: *World Type → Superflat* creates the classic flat world (bedrock, two layers of dirt and grass),
+  plains everywhere, with no caves, trees or structures. It generates almost instantly. The Nether keeps its normal terrain.
+
+- **Instant worlds**: *World Type → Instant* is a terrain made to generate as fast as possible: gentle grassy hills around sea level with
+  ponds and sandy shores, single-block ores in the stone, every Beta biome (forests, taiga with spruces and snow, deserts with cactus,
+  tundra with frozen water, swamps, rainforests…) with its own colours and trees, and closed caves with an entrance now and then. There
+  are no lakes or mountains, and each chunk is generated, lit and finished in a few steps instead of dozens.
+
+- **Local multiplayer** for two consoles (DS, DS Lite or DSi, no router): *Local Multiplayer* on the title screen, a username,
+  **Host Game** (opens one of your worlds or a new one) and **Join Game** (lists the games nearby, with their players and version).
+  - The host's world is the shared world: blocks, water, lava, redstone, pistons, crops, chests, dispensers, furnaces (with their
+    progress), dropped items, mobs, time, weather and lightning all come from the host, so both players see the same thing.
+  - Each player sees the other with its armor, held item and animations, and its name above the head. Players can hit each other.
+  - The guest can shear, milk, dye, saddle and ride pigs, tame and command wolves, and fight the host's mobs; hostile mobs go for the
+    nearer player.
+  - **The players can go anywhere, apart from each other.** The host keeps the world loaded around the guest too: a DSi host with full
+    windows, a DS host in the *fast* chunk mode (3 × 3) for both. With both consoles on a DSi the game switches to the *dsi* chunk mode.
+  - **Sleeping** skips the night only when both are in bed. **Portals** take both players together: the first one to step in waits
+    there (invulnerable) for the other. A player who dies in the Nether waits on the Game Over screen until the other one leaves the
+    Nether (or also dies), so both are always in the same dimension.
+  - **Only the host saves.** The guest's inventory, health, armor, position and OP are kept in the host's world
+    (`players/<name>.dat`): coming back with the same name, the guest gets them back and appears where it left.
+  - **OP**: the host's debug menu has *Player 2: OP*. Without OP the guest's Rain, Time, No Damage and Pseudo-Creative are greyed; with it,
+    Rain and Time change the host's world. Keep Inventory is the host's rule.
+  - The pause menu does not stop a shared world. The chunk mode is set by the game while playing together (Video Settings greys it);
+    render and LOD walls stay each player's own. Leaving and connection losses take the guest back to the menus with a message.
+  - **Up to 4 players with a DSi as host**: on a DSi, *Players: 2-4* next to Host Game. Every player sees the others with their names,
+    can go anywhere (the host keeps the world loaded around each one), fights with and against everyone; hostile mobs go after the nearest
+    player. The night passes when everyone is asleep, portals take everyone together, and a player who dies in the Nether respawns when
+    nobody alive is left there. In the host's debug menu, *Player: <name>* picks a player and *OP* gives or takes its OP. With 3-4 players
+    everyone plays in the *ds* chunk mode. A DS host keeps the 2-player game.
+
+- **Music in the menus**: the background music also plays on the title screen and in the other menus, as in the Beta (the first
+  track starts a few seconds after booting). A jukebox record still stops when you leave the world.
+- **Move one item or half a stack**: in the inventory, furnace and chests, hold **L** while moving a stack to move one item, or **R**
+  to move half (as the Beta's right click). In the inventory the rest stays selected, so you can keep dropping one by one.
+- **Save message**: *Save game* in the pause menu shows "Saving...", then "Game saved" or "Save failed! Check the SD card" at the top
+  left of the bottom screen (after saving, meta.dat is read back, so a card that moved in its slot is caught).
+- **Your player in the inventory**: the top screen of the inventory shows your character in 3D, as in Pocket Edition 0.6.1: it faces
+  you, sways from side to side and walks on the spot, with your skin, the armor you wear and the item in your hand.
+- **Item names**: the inventory shows the name of the item you picked (or the one in your hand) under your character, and the crafting
+  screens the name of the selected recipe, in the Beta's tooltip (white text on a translucent black box), with the Beta's names.
+- **Chat messages in local multiplayer**: "<name> joined the game." (yellow) and "You can only sleep at night" (white), at the top left as
+  in the Beta. Up to 8 lines; each one goes after 10 seconds.
+- **View Bobbing** (*Video Settings*): turns off the swaying of the camera and the hand while walking, as the Beta's option.
+- **L+R Jump** (*Debug Options*, experimental): holding L and R together jumps.
+- **Keep taking with L / R** in chests, dispensers and furnaces: after L (one) or R (half) moved part of a slot into an empty inventory
+  slot, tapping that same inventory slot again with L / R keeps taking from it (one more, or half of what is left) instead of putting
+  it back. Tapping another slot, changing the selected slot or tapping without L / R goes back to the usual behaviour.
+- **Player arrows on the maps** in local multiplayer: the held map and the minimap show every player, the host in white and players 2,
+  3 and 4 in blue, red and green. Your own arrow has your colour and is drawn on top.
+- **Held D-pad repeats** in the menus (title, worlds, texture packs, skins, multiplayer, options and debug lists) and in the chest and
+  dispenser grids. In the chest grid the selection wraps to the other side of the row or column. In the options, left / right still
+  change a value once per press.
+- **Portal linking**: the game remembers the portals you travel through (`portals.dat` in the world folder). As in the Beta, a portal
+  within 128 blocks of the arrival point is used instead of building a new one; before, only the loaded chunks were searched, so coming
+  back from the Nether often built a second portal some 50 blocks away.
+- **Quit without saving?**: *Quit to title* asks first when the world was not saved from that visit to the pause menu. *Save game* is
+  greyed out after a save that worked (no save spamming) and comes back if the save failed or when the pause menu is opened again.
+
+### Fixed
+- In local multiplayer the guest could not pick up any item on the ground (the host refused every request while checking the item's
+  pickup delay). It now picks them up like the host, after the same delay.
+- Joining a local multiplayer game could hang on "Building terrain" after having been in the Nether as a guest: emptying the guest's
+  scratch folder retried a file it could not delete thousands of times. Emptying a folder (also when deleting a world) now gives up on
+  what cannot be deleted.
+- Holes in the terrain between the full chunks and the far terrain when looking down (flying): the far terrain was left out to the sides
+  of the view by a test that only looked at the horizontal direction. It now uses the same 3D view test as the full chunks.
+- Empty chunk-sized holes in the far terrain (dsi chunk mode, max render, stretched LOD walls, and smart render): when the GPU was full,
+  far chunks were skipped here and there. Now the far edge pulls in a little and the fog follows it, so nothing is missing in sight; the
+  edge goes back out slowly when there is room again.
+- Missing chunks near the player while the far ones were drawn (third person, flying and looking down, in max and smart): the view test
+  started at the player instead of the camera, which in third person is up to 4 blocks behind.
+- A ring of invisible chunks between the full blocks and the far terrain (dsi chunk mode, max render, LOD walls on): a near chunk whose
+  block lists were not built yet was not drawn at all. It now shows as far terrain until its blocks are ready, as in smart render.
+- Sealed rooms kept sky light and got darker and lighter with the day: when a roof block was placed, the full sky light below it was
+  taken for a light source and spread again. The column under the roof now loses it, so a closed room is dark as in the Beta.
+- Fire and portal textures stood still while a world or the Nether was still generating (the animation only stepped when the game
+  waited for the vblank, which it skips while catching up). They now keep moving, a little less smoothly, during generation.
+
+### Performance
+- Retro worlds generate faster with exactly the same terrain: the ore veins are decided with integers (the float maths only runs for the
+  few cells right on a vein's surface), and the ~86 % of columns that sit on the plateau / basin heights skip the six float noise octaves.
+  Both were checked against the old code on a PC (4 million veins and 60 million columns, no difference).
+- Initial sky light: a height step only seeds the cells that face something transparent (most face stone), fewer flood steps per chunk.
+- No more 50-57 ms "chunk save" stutters when walking back to a chunk you edited a moment ago: it is taken back from the save queue as it
+  is in memory, instead of being written to the SD card and read again in the same frame.
+
+### Changed
+- The game is now built with **BlocksDS** instead of devkitPro (needed for local multiplayer: its DSWiFi has the DS local wireless
+  mode). Nothing changes for the player.
+- The title menu has a **Local Multiplayer** button again (Skins moved below it).
+- Booting from TWiLight Menu++: in DSi mode the game now starts (its own ARM7 core, without the DSi wireless driver it does not use), and
+  in DS mode the SD card works with card drivers that only run on the ARM7 (detected by itself; hold **L** or **R** while booting to
+  force the ARM9 or ARM7 driver). Holding **SELECT** while booting shows a storage check (card driver, folders, a write test).
+- Item counts (inventory, hotbar, crafting, furnace, chests) use the Beta font with its shadow, larger and easier to read.
+- **Skins screen**: the list is centred and your character is shown in 3D on the top screen (over the title panorama, without the logo)
+  with the skin you pick, instead of the small 2D figure beside the list. Up to 64 skins are listed (was 24), in name order.
+- Skins and texture packs saved as 16-bit PNG now load. An interlaced PNG still does not, and now says so ("interlaced PNG").
+- **World Type button** on the Create New World screen (under the seed; the name and seed boxes moved up): **Standard** (the current
+  terrain), **Instant**, **Superflat** or **Retro** (the original terrain, what *Debug Options → Old Terrain: ON* made, which is gone).
+  The last choice is remembered for the next world. Saved worlds keep the terrain they were created with.
+- **New game icon** (a grass block) in TWiLight Menu++ and flashcart menus.
+- **Emulator Edition** (for emulators without an SD card, which saves nothing): *Local Multiplayer*, *Save game*, *Skins*,
+  *Mods and Texture Packs* and *Spikes Log* are greyed out instead of doing nothing, and *Quit to title* does not ask about saving.
+  It now shares the source code with the normal edition (its differences are under `MC_EMULATOR`).
+
 ## 1.1.2
 
 ### Changed
@@ -133,3 +243,160 @@ All notable changes to *Minecraft: Nintendo DS Edition* (Eaglercraft Beta 1.7.3 
 - `meta.dat` gains the time of the last save at its end. Older worlds read it as 0 and show no date until they are saved once.
 - `options.dat` only gains bytes at its end (29 to 39). Settings saved by 1.0.x keep their values.
 - Nothing has to be copied to the SD card: the music, menus and other files are inside the `.nds`.
+
+## 1.0.2
+
+### Fixed
+- The Throw button in the inventory now uses bottom button 4, like the hotbar, instead of the old position.
+
+## 1.0.1
+
+### Gameplay
+- Cactus and sugar cane now grow, up to 3 blocks tall, like in the Beta. A cactus that grows next to a block breaks and drops, so the classic
+  cactus farms work.
+- Mushrooms spread slowly to nearby dark spots.
+- Plants now need light and ground: flowers, saplings, tall grass and dead bushes break and drop when they are left in the dark or lose the block
+  below them.
+- Charged creepers: a creeper struck by lightning becomes charged, with a crackling blue and white aura, and its explosion is twice as powerful.
+
+### Fixed
+- The quick flash when the touch screen or the top screen changes (opening the inventory, the crafting table, a chest or the pause menu) is now
+  black instead of magenta.
+
+## 1.0
+
+### Added
+- Background music: the 12 Beta 1.7.3 tracks (calm, hal, nuance, piano) are now built into the game and play with the Beta's timing. (by figuidos)
+- Sound & music menu (Options → sound & music): sound effects on/off, music on/off, music volume (25% to 200%) and the wait between tracks
+  (fast, normal or long like the Beta). (by figuidos)
+- Jukebox records: "13" and "cat" now play. The sound comes from the jukebox: it gets quieter as you walk away and pans left and right.
+  Background music pauses while a record plays, as in the Beta.
+- Texture packs: drop any Beta 1.7.3 texture pack .zip into `/mcdsefiles/texturepacks/` and pick it with the Texture Packs button on the main menu.
+  Tested with the original Eldpack (2011).
+  - Replaces blocks, items, grass and leaf colours, health and armor icons, all mobs and animals, the minecart, boat and sign.
+  - Anything a pack doesn't include keeps the default texture.
+  - 32x and 64x packs are scaled down automatically.
+  - The first load converts the pack in a few seconds; after that it's instant.
+  - If a pack is removed or broken, the game goes back to default by itself.
+- Skins: put any skin .png in `/mcdsefiles/skins/` and pick it with the Skins button. Classic Beta (64×32) and modern (64×64) skins all work,
+  in third person and on the first-person arm.
+- Real pause: the pause menu now freezes the whole game like the original. Mobs, time, weather, liquids, redstone and TNT all stop until you go back.
+- Game icon and banner in TWiLight Menu++ and flashcart menus. (by figuidos)
+- Music streaming, the sound & music menu and a ROM icon. (by figuidos)
+
+### Gameplay
+- Grass now spreads to nearby dirt in the light, and turns back to dirt when it's covered.
+- Sleeping through the night clears rain and thunderstorms.
+- Stone destroyed by explosions now drops cobblestone.
+
+### Fixed
+- Thin lines at the edges of textures (for example, a portal pixel showing on yellow flowers), on blocks, cubes and dropped items.
+- Suffocating in bed when the pillow is against a wall. (by figuidos)
+- The fire on burning mobs going into the ground instead of covering the whole body.
+- Explosions near the edge of the loaded area dropping stone blocks that didn't exist.
+- The player's arms and legs swinging as if walking while riding a boat, minecart or pig.
+- The jukebox and pistons now show their top face in the hotbar, inventory and crafting.
+
+## RC2 (Release Candidate 2)
+
+### Performance
+- Mob limits halved by default, a big boost on DS and DSi when many mobs are around.
+- Mobs outside the camera view or beyond the render distance are no longer drawn.
+- Distant mobs (16+ blocks away) that are not chasing you run their AI at half rate.
+- DSi chunk mode no longer loads the 4 corner chunks hidden by the fog (less RAM use and faster world loading).
+- Faster chunk and block lookups for world generation, lighting and collisions. (by figuidos)
+- DSi: the game now requests the 133 MHz CPU clock and uses larger terrain caches sized for the DSi view distance. (by figuidos)
+
+### World
+- New terrain generator: no more flat plateaus and flat basins, smoother and more varied relief. (by figuidos)
+- Existing worlds keep their original terrain, with no seams between old and new chunks.
+
+### Options
+- New debug option "oldmobspawnlimit": brings back the old (higher) mob limits.
+- New debug option "oldterraingenerator": new worlds use the original terrain generator.
+- The debug screen now shows which terrain generator the current world uses.
+
+### Fixed
+- The pause menu and Options becoming unusable when the debug screen was open (reported by figuidos).
+
+## RC1_optimized2 (bugfix update)
+- Improved performance for all mob 3D models and the "dsi chunk mode" option.
+- Fixed a bug that prevented the debug screen from closing after pressing START.
+- Reduced the mob spawn limit from 10 to 5.
+- Added an option to the debug options submenu, "oldmobspawnlimit", to restore the previous limit of 10 mobs.
+
+## RC1 (Release Candidate 1)
+
+### World
+- Ore generation completed: Gold, Redstone and Lapis Lazuli ores.
+- Lakes (water and lava), springs and dungeons with mob spawners (fully ported).
+- Big oak trees, spruce trees, cacti, dead bushes, flowers and tall grass.
+- Weather: rain, snow, thunderstorms and lightning (fully ported).
+- Clouds, sun and moon in the sky (sun and moon in the DS and DSi chunk modes).
+- Snow layers and ice form in snowy biomes; ice and snow melt near light.
+- Falling sand and gravel.
+- Leaf decay and sapling growth (oak, birch, spruce and big oak).
+
+### Gameplay
+- Full tool and weapon set: Iron, Gold and Diamond tiers.
+- Armor (helmet, chestplate, leggings and boots) with Beta damage reduction and durability.
+- Most of the remaining crafting recipes, with pages in the crafting screen.
+- Four difficulty levels (Peaceful, Easy, Normal, Hard) with Beta damage and regeneration rules.
+- Farming: hoe, farmland, seeds, wheat growth, bread and bone meal.
+- Fishing rod, bow and arrows, buckets, flint and steel and fire.
+- Redstone: wire, torches, repeaters, levers, buttons and pressure plates (fully ported).
+- Pistons and sticky pistons, dispensers, TNT and note blocks (with the original Beta instrument sounds).
+- Minecarts (normal, chest and furnace) with rails, powered rails and detector rails.
+- Boats.
+- Doors, trapdoors, ladders, fences, slabs, stairs, signs, paintings, cake and jukebox.
+- Beds and sleeping.
+- Maps, compass and clock.
+
+### Mobs
+- Pig, Cow, Chicken, Squid and Wolf (tameable; tamed wolves are saved with the world).
+- Zombie, Skeleton, Spider, Creeper, Zombie Pigman, Ghast and Slime.
+- Beta 1.7.3 mob AI and pathfinding (adapted for the DS).
+- Pig riding with a saddle, chickens lay eggs, lightning turns pigs into Zombie Pigmen.
+- Mobs catch fire in daylight and burn with the original fire effect.
+
+### Console / Interface
+- Third-person view.
+- Fully rebindable controls with two profiles (Normal and XYBA).
+- Full Options menu: difficulty, controls, auto jump, chunk mode, render quality, default seed, particles, sound and more.
+- Three chunk modes: Fast, DS and DSi (DSi mode unlocks a longer view distance on DSi hardware).
+- Sound effects (blocks, footsteps, mobs, doors, explosions, rain and thunder).
+- Particles (smoke, flames, explosions, splashes, rain, block breaking and more).
+- World naming and custom seeds when creating a world.
+- Pause menu with Options, Save and Quit.
+- Startup splash screens.
+- Built-in profiler and debug screen for developers.
+- Big performance and memory improvements for real DS hardware.
+
+## b10-PRERELEASE1
+- The Nether dimension (full implementation).
+- Original biome coloring (fully ported).
+- Real fluid physics for Water and Lava (fully ported).
+- Cave generation (fully ported).
+- Iron and Diamond Ores.
+- Furnaces.
+- Chests.
+- Health bar and underwater breathing mechanics (fully ported).
+- Sheep Mob (fully ported).
+- Options menu (barebones).
+- Death (Game over! screen).
+- Fixed a previously saved world getting deleted after loading it and leaving without saving.
+- Beta 1.7.3 hand animations (fully ported).
+- Transparency added to items and blocks.
+- Blocks and items dropped on the ground stack together.
+- Drop the entire stack when pressing "throw" in the inventory.
+
+## b9 Release
+- Multi-world saving support.
+- Coal Ore.
+- Infinite world generation.
+- Fully functional inventory.
+- Crafting system: 2x2 grid and 3x3 Crafting Table.
+- Lighting Engine: fully ported Beta 1.7.3 lighting system.
+- Main Biomes: Plains/Generic, Forest, Snow Taiga, Desert and Ocean.
+- Tools: Wooden and Stone toolsets.
+- Auto-jump.

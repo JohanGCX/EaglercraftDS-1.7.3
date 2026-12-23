@@ -22,7 +22,8 @@ namespace Options {
                                        // 1 = intelligent (the full-detail distance also shrinks when frames get slow). 1.0.x: 0 high, 1 balanced, 2 fast
         bool inventoryMap;         // el jugador siempre lleva un mapa en la casilla 9 de la barra (como la Legacy Edition)
         bool oldMobSpawnLimit;     // debug: los limites de mobs de antes (el doble de mobs); false = la mitad (por defecto)
-        bool oldTerrainGenerator;  // debug: los mundos NUEVOS usan el generador de terreno original (version 0); los guardados conservan el suyo
+        unsigned char terrainChoice;   // 1.2 (was oldTerrainGenerator, byte 24): the generator of NEW worlds: 0 = Standard (current), 1 = Retro
+                                       // (version 0, the old "Old Terrain: ON"), 2 = Instant (reserved), 3 = Superflat. Saved worlds keep their own
         unsigned char musicVolume; // 0..5 = 25%, 50%, 75%, 100%, 150%, 200% (default 3). Above 100% the samples are amplified in software
         unsigned char musicWait;   // espera antes de cada pista: 0 = fast (5-15 s), 1 = normal (5-10 min), 2 = long (10-20 min, como la Beta). Por defecto 1
         unsigned char lookSensitivity;   // 1.1: camera speed for the touch zone and the xyba look buttons, in 10 % steps: 1..20 = 10..200 %, 10 = 100 % (the speed of 1.0.2, like Java's default). options.dat byte 29
@@ -40,11 +41,27 @@ namespace Options {
         bool keepInventory;        // 1.1.1: debug option / debug menu "Keep Inventory": on death nothing is dropped and the inventory stays. Byte 39, default off
         bool mcpeTouch;            // 1.1.1: Controls "Touch: MCPE": the touch zone works as in Pocket Edition (drag looks, hold breaks, tap places).
                                    // 1.1.2: both modes (in xyba the touch zone then turns the camera instead of jumping). Byte 40, default off
+        bool viewBobbing;          // 1.2: Video Settings "View Bobbing" (GameSettings.viewBobbing): the camera and the hand sway while walking. Byte 41, default on
+        bool lrJump;               // 1.2: Debug Options "L+R Jump" (experimental): L and R held together jump (and neither breaks nor places). Byte 42, default off
     };
 
     Data& get();
     void load();   // lee el archivo; si no existe o no es válido, quedan los valores por defecto
     bool save();
+    // 1.2: local multiplayer (Multiplayer.cpp): the chunk mode is fixed while a game is shared (greyed in Video Settings; the host keeps a
+    // window of the same size around its guest). Render and LOD walls only change this console's drawing: each player keeps its own.
+    // endPreset brings the player's own chunk mode back; save() keeps writing it meanwhile.
+    void beginPreset(unsigned char chunkMode);
+    void endPreset();
+    bool presetActive();
+    // 1.2: the guest of a local multiplayer game: No Damage and Pseudo-Creative start off and stay off unless the host gives it OP; Keep
+    // Inventory is the host's (a world rule). The player's own values come back with endGuestRules; save() keeps writing those meanwhile.
+    void beginGuestRules();
+    void endGuestRules();
+    void setGuestOp(bool op);
+    void setGuestKeepInventory(bool on);
+    bool guestActive();   // greys Keep Inventory
+    bool guestLocked();   // a guest without OP: greys No Damage, Pseudo-Creative, Rain and Time
 }
 
 #endif

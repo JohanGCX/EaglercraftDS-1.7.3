@@ -25,6 +25,10 @@ namespace {
     int s_pgx = 0x7FFFFFFF, s_pgz = 0;        // player cell last drawn
     int s_rot = -1;                           // arrow rotation last drawn
     int s_counter = 0;
+    // 1.2: the other players' arrows (Maps::others) as last drawn: centre cell, rotation, colour (on = inside the zone)
+    struct OtherArrow { int i, j, rot; u16 col; bool on; };
+    OtherArrow s_other[Maps::MAX_OTHERS];
+    int s_otherN = 0;
 
     bool ensure() {
         if (!s_ring) {
@@ -69,12 +73,24 @@ namespace {
 
     int rotationOf(float yawDS) { return (int)((180.0f - yawDS) * 16.0f / 360.0f + 0.5f) & 15; }   // as the held map's marker
 
-    // The player's arrow (MapItemRenderer, mapicons 0), black outline then white, over the cells of its box. Integer edge tests in 1/16 pixel.
-    void drawArrow(u16* fb, int rot) {
-        const int cx = ZX + MIDX * CELL + 1, cy = ZY + MIDZ * CELL + 1;
-        for (int j = MIDZ - ARROW / 2 - 1; j <= MIDZ + ARROW / 2 + 1; j++)
-            for (int i = MIDX - ARROW / 2 - 1; i <= MIDX + ARROW / 2 + 1; i++)
-                putCell(fb, i, j, s_lut[cellAt(s_pgx - MIDX + i, s_pgz - MIDZ + j)]);
+    inline u16 slotColor15(int slot) {
+        int r, g, b;
+        Maps::slotColor(slot, r, g, b);
+        return (u16)(0x8000 | (r >> 3) | ((g >> 3) << 5) | ((b >> 3) << 10));
+    }
+
+    // The terrain cells of an arrow's box (centre cell ci, cj), clipped to the zone
+    void restoreBox(u16* fb, int ci, int cj) {
+        for (int j = cj - ARROW / 2 - 1; j <= cj + ARROW / 2 + 1; j++) {
+            if (j < 0 || j >= CELLS_Z) continue;
+            for (int i = ci - ARROW / 2 - 1; i <= ci + ARROW / 2 + 1; i++)
+                if (i >= 0 && i < CELLS_X) putCell(fb, i, j, s_lut[cellAt(s_pgx - MIDX + i, s_pgz - MIDZ + j)]);
+        }
+    }
+
+    // A player's arrow (MapItemRenderer, mapicons 0), black outline then its colour, centred on cell (ci, cj). Integer edge tests in 1/16 pixel.
+    void paintArrow(u16* fb, int rot, int ci, int cj, u16 fill) {
+        const int cx = ZX + ci * CELL + 1, cy = ZY + cj * CELL + 1;
         const float yq = (180.0f - (float)rot * 22.5f) * (3.14159265f / 180.0f);
         const float dx = -sinf(yq), dy = -cosf(yq), qx = -dy, qy = dx;   // forward (map x east, y south) and sideways
         for (int pass = 0; pass < 2; pass++) {
@@ -82,7 +98,7 @@ namespace {
             const int ax = (int)(dx * 7.0f * k), ay = (int)(dy * 7.0f * k);
             const int bx = (int)((-dx * 5.0f + qx * 5.0f) * k), by = (int)((-dy * 5.0f + qy * 5.0f) * k);
             const int ex = (int)((-dx * 5.0f - qx * 5.0f) * k), ey = (int)((-dy * 5.0f - qy * 5.0f) * k);
-            const u16 col = pass == 0 ? (u16)0x8000 : (u16)0xFFFF;
+            const u16 col = pass == 0 ? (u16)0x8000 : fill;
             const int r = ARROW + 1;
             for (int y = -r; y <= r; y++)
                 for (int x = -r; x <= r; x++) {
@@ -97,7 +113,46 @@ namespace {
         }
     }
 
-    inline bool inArrowBox(int i, int j) { return i >= MIDX - ARROW / 2 - 1 && i <= MIDX + ARROW / 2 + 1 && j >= MIDZ - ARROW / 2 - 1 && j <= MIDZ + ARROW / 2 + 1; }
+    // 1.2: where the other players' arrows go now (cells relative to this player, as the terrain); false if nothing changed
+    bool updateOthers(OtherArrow* out, int& n) {
+        const Maps::OtherPlayer* o = nullptr;
+        n = Maps::others(o);
+        bool changed = n != s_otherN;
+        for (int k = 0; k < n; k++) {
+            OtherArrow& a = out[k];
+            a.i = (int)floorf(o[k].x) + 4 - s_pgx + MIDX;
+            a.j = (int)floorf(o[k].z) + 4 - s_pgz + MIDZ;
+            a.rot = rotationOf(o[k].yawDS);
+            a.col = slotColor15(o[k].slot);
+            a.on = a.i >= 0 && a.i < CELLS_X && a.j >= 0 && a.j < CELLS_Z;
+            if (!changed && k < s_otherN) {
+                const OtherArrow& b = s_other[k];
+                if (a.on != b.on || (a.on && (a.i != b.i || a.j != b.j || a.rot != b.rot || a.col != b.col))) changed = true;
+            }
+        }
+        return changed;
+    }
+
+    // Every arrow: the old boxes back to terrain, then the others at their new places and this player's arrow on top
+    void drawArrows(u16* fb, int rot, bool restore) {
+        OtherArrow now[Maps::MAX_OTHERS];
+        int n = 0;
+        updateOthers(now, n);
+        if (restore) {
+            for (int k = 0; k < s_otherN; k++) if (s_other[k].on) restoreBox(fb, s_other[k].i, s_other[k].j);
+            restoreBox(fb, MIDX, MIDZ);
+        }
+        for (int k = 0; k < n; k++) { s_other[k] = now[k]; if (now[k].on) paintArrow(fb, now[k].rot, now[k].i, now[k].j, now[k].col); }
+        s_otherN = n;
+        paintArrow(fb, rot, MIDX, MIDZ, slotColor15(Maps::selfSlot()));
+    }
+
+    inline bool inBox(int i, int j, int ci, int cj) { return i >= ci - ARROW / 2 - 1 && i <= ci + ARROW / 2 + 1 && j >= cj - ARROW / 2 - 1 && j <= cj + ARROW / 2 + 1; }
+    inline bool inArrowBox(int i, int j) {
+        if (inBox(i, j, MIDX, MIDZ)) return true;
+        for (int k = 0; k < s_otherN; k++) if (s_other[k].on && inBox(i, j, s_other[k].i, s_other[k].j)) return true;
+        return false;
+    }
 }
 
 bool Minimap::enabled() { return Options::get().minimap; }
@@ -107,6 +162,7 @@ void Minimap::reset() {
     s_haveWindow = false;
     s_pgx = 0x7FFFFFFF;
     s_rot = -1;
+    s_otherN = 0;
 }
 
 void Minimap::load(const char* path) {
@@ -139,7 +195,7 @@ void Minimap::drawAll(u16* fb) {
     if (!enabled() || !ensure() || s_pgx == 0x7FFFFFFF) return;
     for (int j = 0; j < CELLS_Z; j++)
         for (int i = 0; i < CELLS_X; i++) putCell(fb, i, j, s_lut[cellAt(s_pgx - MIDX + i, s_pgz - MIDZ + j)]);
-    drawArrow(fb, s_rot < 0 ? 0 : s_rot);
+    drawArrows(fb, s_rot < 0 ? 0 : s_rot, false);
 }
 
 // ItemMap.func_28011_a at scale 0 (one block per pixel, so one sample per pixel and the shading of S = 1). The column scan starts at the chunk's
@@ -152,6 +208,11 @@ void Minimap::tick(const ChunkManager& cm, float pxf, float pzf, float yawDS, in
     const int rot = rotationOf(yawDS);
     bool arrowDirty = rot != s_rot;
     s_rot = rot;
+    {   // 1.2: an other player moved or turned
+        OtherArrow now[Maps::MAX_OTHERS];
+        int n = 0;
+        if (updateOthers(now, n)) arrowDirty = true;
+    }
     if (moved && fb) { drawAll(fb); arrowDirty = false; }
     const bool drawCells = fb != nullptr;
 
@@ -213,5 +274,5 @@ void Minimap::tick(const ChunkManager& cm, float pxf, float pzf, float yawDS, in
             else putCell(fb, i, j, s_lut[nv]);
         }
     }
-    if (arrowDirty && fb) drawArrow(fb, rot);
+    if (arrowDirty && fb) drawArrows(fb, rot, true);
 }

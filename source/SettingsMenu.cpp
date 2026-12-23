@@ -19,11 +19,11 @@ enum {
     // Options (GuiOptions: music, sound, sensitivity, difficulty; then the submenus)
     O_MUSIC, O_SOUND, O_SENS, O_DIFF, O_WAIT, O_AUTOJUMP, O_VIDEO, O_CONTROLS, O_GAME, O_DEBUG,
     // Video Settings
-    V_CHUNK, V_RENDER, V_FOG, V_LOD, V_FRAME, V_GUI, V_PART,
+    V_CHUNK, V_RENDER, V_FOG, V_LOD, V_FRAME, V_GUI, V_PART, V_BOB,
     // Game Settings
     G_SEEDMODE, G_SEED, G_CLOCK, G_MAP, G_MINIMAP,
     // Debug Options
-    D_CHEST, D_SPIKES, D_INFO, D_KEYS, D_MOBS, D_TERRAIN, D_FPS60, D_CREATIVE, D_KEEPINV,
+    D_CHEST, D_SPIKES, D_INFO, D_KEYS, D_MOBS, D_TERRAIN, D_FPS60, D_CREATIVE, D_KEEPINV, D_LRJUMP,
     // Controls (C_MCPE before C_ACTION: every id from C_ACTION on is a key binding)
     C_MCPE, C_MODE, C_RESET, C_ACTION,   // C_ACTION + Controls::Action
     ID_COUNT = C_ACTION + Controls::COUNT
@@ -93,13 +93,15 @@ void refreshButton(Button& b, char* t) {
         case O_CONTROLS: snprintf(t, n, "Controls..."); break;
         case O_GAME: snprintf(t, n, "Game Settings..."); break;
         case O_DEBUG: snprintf(t, n, "Debug Options..."); break;
-        case V_CHUNK: snprintf(t, n, "Chunk Mode: %s", CHUNK[o.chunkMode <= 2 ? o.chunkMode : 1]); break;
-        case V_RENDER: snprintf(t, n, "Render: %s", o.renderQuality == 1 ? "Smart" : "Max"); break;
+        case V_CHUNK: snprintf(t, n, "Chunk Mode: %s", CHUNK[o.chunkMode <= 2 ? o.chunkMode : 1]); b.enabled = !Options::presetActive(); break;   // 1.2: fixed in multiplayer
+        case V_RENDER: snprintf(t, n, "Render: %s", o.renderQuality == 1 ? "Smart" : "Max"); b.enabled = true; break;   // 1.2: this console's drawing only
         case V_FOG: snprintf(t, n, "Fog: %s", onOff(o.fog)); break;
-        case V_LOD: snprintf(t, n, "LOD Walls: %s", LOD[o.lodWalls <= 2 ? o.lodWalls : 0]); break;
+        case V_LOD: snprintf(t, n, "LOD Walls: %s", LOD[o.lodWalls <= 2 ? o.lodWalls : 0]); b.enabled = true; break;
         case V_FRAME: snprintf(t, n, "Frame Rate: %s", o.fps60 ? "60 FPS" : o.frameRate30 ? "30 FPS" : "20 FPS"); b.enabled = !o.fps60; break;
         case V_GUI: snprintf(t, n, "GUI Scale: %s", o.guiScale == 0 ? "Small" : o.guiScale == 2 ? "Normal" : o.guiScale == 3 ? "Large" : "Auto"); break;
         case V_PART: snprintf(t, n, "Particles: %s", onOff(o.particles)); break;
+        case V_BOB: snprintf(t, n, "View Bobbing: %s", onOff(o.viewBobbing)); break;   // 1.2: options.viewBobbing
+        case D_LRJUMP: snprintf(t, n, "L+R Jump: %s", onOff(o.lrJump)); break;
         case G_SEEDMODE: snprintf(t, n, "Default Seed: %s", o.seedMode == 1 ? "Custom" : "Random"); break;
         case G_SEED:
             if (o.customSeedSet) snprintf(t, n, "Custom Seed: %u", o.customSeed); else snprintf(t, n, "Custom Seed: none");
@@ -108,14 +110,18 @@ void refreshButton(Button& b, char* t) {
         case G_MAP: snprintf(t, n, "Inventory Map: %s", onOff(o.inventoryMap)); break;
         case G_MINIMAP: snprintf(t, n, "Minimap: %s", onOff(o.minimap)); break;
         case D_CHEST: snprintf(t, n, "Debug Chests: %s", onOff(o.debugLargeChest)); break;
-        case D_SPIKES: snprintf(t, n, "Spikes Log: %s", onOff(o.spikeLog)); break;
+        case D_SPIKES: snprintf(t, n, "Spikes Log: %s", onOff(o.spikeLog));
+#ifdef MC_EMULATOR
+            b.enabled = false;   // emulator edition: no SD card to write spikes.txt to
+#endif
+            break;
         case D_INFO: snprintf(t, n, "Debug Info: %s", o.debugCoordsOnly ? "Coords" : "Full"); break;
         case D_KEYS: snprintf(t, n, "Debug Keys: %s", onOff(o.debugScreenOptions)); break;
         case D_MOBS: snprintf(t, n, "Old Mob Limit: %s", onOff(o.oldMobSpawnLimit)); break;
-        case D_TERRAIN: snprintf(t, n, "Old Terrain: %s", onOff(o.oldTerrainGenerator)); break;
+        case D_TERRAIN: snprintf(t, n, "Terrain Gen: %s", o.terrainChoice == 1 ? "Retro" : o.terrainChoice == 2 ? "Instant" : o.terrainChoice == 3 ? "Superflat" : "Standard"); break;
         case D_FPS60: snprintf(t, n, "60 FPS: %s", onOff(o.fps60)); break;
-        case D_CREATIVE: snprintf(t, n, "Pseudo-Creative: %s", onOff(o.pseudoCreative)); break;
-        case D_KEEPINV: snprintf(t, n, "Keep Inventory: %s", onOff(o.keepInventory)); break;
+        case D_CREATIVE: snprintf(t, n, "Pseudo-Creative: %s", onOff(o.pseudoCreative)); b.enabled = !Options::guestLocked(); break;   // 1.2: a guest needs OP
+        case D_KEEPINV: snprintf(t, n, "Keep Inventory: %s", onOff(o.keepInventory)); b.enabled = !Options::guestActive(); break;     // 1.2: the host's rule
         case C_MCPE: snprintf(t, n, "%s", onOff(o.mcpeTouch)); break;   // 1.1.2: both modes
         case C_MODE: snprintf(t, n, "Mode: %s", mode == 1 ? "XYBA" : "Normal"); break;
         case C_RESET: snprintf(t, n, "Reset Profile"); break;
@@ -147,10 +153,12 @@ const char* hintFor(int id) {
         case D_INFO: return "Show Console (debug menu): all the\ndata, or the coordinates only.";
         case D_KEYS: return "On the debug screen: B day/night,\nY rain, X damage (peaceful only).";
         case D_MOBS: return "ON: the old mob limits (twice\nas many mobs, slower).";
-        case D_TERRAIN: return "ON: NEW worlds use the old\nterrain (plateaus). Saved worlds\nkeep their own.";
+        case D_TERRAIN: return "NEW worlds: Retro (old plateaus),\nStandard, Instant (gentle hills,\nfast) or Superflat.";
         case D_FPS60: return "3D drawn every frame when there\nis time (DSi). Chunks generate\nslower. Replaces Frame Rate.";
         case D_CREATIVE: return "Fly (double jump), no damage,\nnothing is used up, breaking\nwithout drops, throw deletes.";
         case D_KEEPINV: return "On death nothing is dropped:\nyou respawn with the same\ninventory and armor.";
+        case D_LRJUMP: return "Experimental: L and R held\ntogether jump (and neither\nbreaks nor places meanwhile).";
+        case V_BOB: return "The camera and the hand sway\nwhile walking.";
         case C_MODE: return "Normal: touch camera.\nXYBA: camera on the buttons.";
         default: return "";
     }
@@ -212,13 +220,14 @@ void build(View v) {
         addGrid(O_GAME, 2, 102);    addGrid(O_DEBUG, 3, 102);
     } else if (v == VIEW_VIDEO) {
         addGrid(V_CHUNK, 0, 24); addGrid(V_RENDER, 1, 24); addGrid(V_LOD, 2, 24); addGrid(V_FOG, 3, 24);
-        addGrid(V_FRAME, 4, 24); addGrid(V_GUI, 5, 24); addGrid(V_PART, 6, 24);
+        addGrid(V_FRAME, 4, 24); addGrid(V_GUI, 5, 24); addGrid(V_PART, 6, 24); addGrid(V_BOB, 7, 24);
     } else if (v == VIEW_GAME) {
         addGrid(G_SEEDMODE, 0, 24); addGrid(G_SEED, 1, 24); addGrid(G_CLOCK, 2, 24); addGrid(G_MAP, 3, 24); addGrid(G_MINIMAP, 4, 24);
     } else if (v == VIEW_DEBUG) {
         // 1.1: no "Debug Keys" any more: day / night, rain and damage are buttons of the in-game debug menu
         addGrid(D_CHEST, 0, 24); addGrid(D_SPIKES, 1, 24); addGrid(D_INFO, 2, 24); addGrid(D_MOBS, 3, 24);
-        addGrid(D_TERRAIN, 4, 24); addGrid(D_FPS60, 5, 24); addGrid(D_CREATIVE, 6, 24); addGrid(D_KEEPINV, 7, 24);
+        // 1.2: no "Terrain Gen" any more: it is the World Type button of Create New World (same options.dat byte 24)
+        addGrid(D_FPS60, 4, 24); addGrid(D_CREATIVE, 5, 24); addGrid(D_KEEPINV, 6, 24); addGrid(D_LRJUMP, 7, 24);
     } else {   // GuiControls: two columns of a 70-wide key button with the action's name after it; here 44 wide and 16 high, 18 apart
         add(C_MODE, W / 2 - 126, 16, 124, 18);
         add(C_RESET, W / 2 + 2, 16, 124, 18);
@@ -282,6 +291,8 @@ void change(int id, int dir, bool wrap) {
             break;
         }
         case V_PART: o.particles = !o.particles; break;
+        case V_BOB: o.viewBobbing = !o.viewBobbing; break;
+        case D_LRJUMP: o.lrJump = !o.lrJump; break;
         case G_SEEDMODE: o.seedMode = o.seedMode == 1 ? 0 : 1; break;
         case G_CLOCK: o.clockCompassInvUpdate = !o.clockCompassInvUpdate; break;
         case G_MAP: o.inventoryMap = !o.inventoryMap; break;
@@ -291,10 +302,17 @@ void change(int id, int dir, bool wrap) {
         case D_INFO: o.debugCoordsOnly = !o.debugCoordsOnly; break;
         case D_KEYS: o.debugScreenOptions = !o.debugScreenOptions; break;
         case D_MOBS: o.oldMobSpawnLimit = !o.oldMobSpawnLimit; break;
-        case D_TERRAIN: o.oldTerrainGenerator = !o.oldTerrainGenerator; break;
+        case D_TERRAIN: {   // 1.2: Retro -> Standard -> Instant -> Superflat
+            static const unsigned char ORDER[4] = { 1, 0, 2, 3 };
+            int k = 1;
+            for (int i = 0; i < 4; i++) if (ORDER[i] == o.terrainChoice) k = i;
+            cycle(k, 4, dir);
+            o.terrainChoice = ORDER[k];
+            break;
+        }
         case D_FPS60: o.fps60 = !o.fps60; break;
-        case D_CREATIVE: o.pseudoCreative = !o.pseudoCreative; break;
-        case D_KEEPINV: o.keepInventory = !o.keepInventory; break;
+        case D_CREATIVE: if (!Options::guestLocked()) o.pseudoCreative = !o.pseudoCreative; break;
+        case D_KEEPINV: if (!Options::guestActive()) o.keepInventory = !o.keepInventory; break;
         case C_MCPE:
             o.mcpeTouch = !o.mcpeTouch;
             // 1.1.2: in xyba the touch zone was the jump; with MCPE Touch it is the camera, so Jump gets SELECT if it has no button
@@ -383,7 +401,7 @@ bool SettingsMenu::update(u32 keysDown, u32 keysHeld) {
         Sound::uiClick();
         return press(DONE);
     }
-    if ((keysDown & (KEY_L | KEY_R)) && s_screen.sel >= 0) {   // L / R: the selected option back / forward
+    if ((keysDown & (KEY_L | KEY_R)) && s_screen.sel >= 0 && s_btn[s_screen.sel].enabled) {   // L / R: the selected option back / forward
         Sound::uiClick();
         change(s_btn[s_screen.sel].id, (keysDown & KEY_L) ? -1 : 1, false);
         redraw();

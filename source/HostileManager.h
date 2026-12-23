@@ -12,6 +12,8 @@ class ChunkManager;
 // calamares a la vez (la Beta usa 70 / 15 / 5 por cada 256 chunks de 16 x 16 alrededor del jugador; aqui hay muchos menos chunks). Se borran al
 // instante si su chunk queda a mas de 3 chunks. La logica esta en HostileAI.h; aqui se conecta con el mundo, el dibujo y el combate.
 // SheepManager los reenvia (sus indices van despues de los de los animales), por eso main.cpp casi no cambia.
+struct Mob;
+
 namespace HostileManager {
     const int MAX_MOBS = 16;
     const int MONSTER_CAP = 10;
@@ -22,7 +24,7 @@ namespace HostileManager {
 
     struct Drop { BlockType type; int count; float x, y, z; };
     // Un golpe al jugador: un mob, una flecha o una explosion. main aplica la vida y el empuje.
-    struct PlayerHit { int amount; float srcX, srcZ; bool explosion; float kx, ky, kz; };
+    struct PlayerHit { int amount; float srcX, srcZ; bool explosion; float kx, ky, kz; int guest; };   // guest: which one (popGuestHit)
 
     void clear(unsigned int seed);      // borra todos (al entrar a un mundo o cambiar de dimension)
     void setNether(bool nether);        // Nether: solo zombis cerdo y ghasts, sin cielo que mirar
@@ -45,6 +47,14 @@ namespace HostileManager {
     void clearWolves();                   // olvida los pendientes (se llama antes de cargar un mundo)
     bool popDrop(Drop& out);
     bool popPlayerHit(PlayerHit& out);
+    // 1.2: local multiplayer (host). The guest is a second player: each mob goes after the nearer one (a tamed wolf stays with its
+    // owner, the host), arrows and fireballs remember who they were shot at, explosions hurt both. What hits the guest comes out of
+    // popGuestHit (sent to it). valid = false: no guest (or not in this dimension, or dead). (x, y, z): its eyes.
+    // 1.3: up to 3 guests (multi games): setGuestAt(k, ...) for k = 0..2; every mob goes after the nearest player. setGuest = guest 0.
+    void setGuest(bool valid, float x, float y, float z);
+    void setGuestAt(int k, bool valid, float x, float y, float z);
+    bool popGuestHit(PlayerHit& out);   // out.guest = which guest
+    Mob* mobArray();   // MobSync.cpp: the host exports them, the guest draws puppets
 
     // SpawnerAnimals.performSleepSpawning: con el jugador ya dormido del todo, hasta 20 intentos de hacer aparecer una arana, un zombi o un esqueleto a menos de 32
     // bloques con camino hasta la cama; el mob aparece junto a la cama (la segunda celda libre de su alrededor). Devuelve true si aparecio uno: entonces el jugador se

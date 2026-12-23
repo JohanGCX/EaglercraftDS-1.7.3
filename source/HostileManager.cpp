@@ -21,6 +21,12 @@
 
 namespace {
     Mob s_mobs[HostileManager::MAX_MOBS];
+    const int MAX_GUESTS = 3;
+    AnimalAI::PlayerPos s_guestPl[MAX_GUESTS] = {};   // 1.2: the guest(s) of a local multiplayer game (1.3: up to 3)
+    int s_hitToGuest = -1;                            // the hit being pushed is for this guest (-1 = the host)
+    const int GUEST_HITS = 8;
+    HostileManager::PlayerHit s_guestHits[GUEST_HITS];
+    int s_guestHitCount = 0;
     Arrow s_arrows[HostileManager::MAX_ARROWS];
     Fireball s_fireballs[HostileManager::MAX_FIREBALLS];
     AnimalAI::Rng s_rng;
@@ -136,9 +142,17 @@ namespace {
     }
 
     void pushHit(int amount, double sx, double sz, bool explosion, double kx, double ky, double kz) {
+        if (s_hitToGuest >= 0) {   // 1.2: for a guest (sent to its console)
+            if (s_guestHitCount >= GUEST_HITS) return;
+            HostileManager::PlayerHit& g = s_guestHits[s_guestHitCount++];
+            g.amount = amount; g.srcX = (float)sx; g.srcZ = (float)sz; g.explosion = explosion; g.kx = (float)kx; g.ky = (float)ky; g.kz = (float)kz;
+            g.guest = s_hitToGuest;
+            return;
+        }
         if (s_hitCount >= HIT_QUEUE) return;
         HostileManager::PlayerHit& h = s_hits[(s_hitHead + s_hitCount) % HIT_QUEUE];
         h.amount = amount; h.srcX = (float)sx; h.srcZ = (float)sz; h.explosion = explosion; h.kx = (float)kx; h.ky = (float)ky; h.kz = (float)kz;
+        h.guest = -1;
         ++s_hitCount;
     }
 
@@ -236,6 +250,21 @@ namespace {
                 pushHit(dmg, ex, ez, true, dx / d * v, dy / d * v, dz / d * v);
             }
         }
+        for (int gi = 0; gi < MAX_GUESTS; gi++) {   // 1.2: the guests of a local multiplayer game, the same way
+            if (!s_guestPl[gi].valid) continue;
+            const AnimalAI::PlayerPos& g = s_guestPl[gi];
+            const double dx = g.x - ex, dy = g.y - ey, dz = g.z - ez;
+            const double d = sqrt(dx * dx + dy * dy + dz * dz);
+            if (d / (double)D <= 1.0 && d > 1.0e-6) {
+                const double e = (double)exposure(w, ex, ey, ez, g.x - 0.3, g.y - 1.62, g.z - 0.3, g.x + 0.3, g.y + 0.18, g.z + 0.3);
+                const double v = (1.0 - d / (double)D) * e;
+                const int dmg = (int)((v * v + v) / 2.0 * 8.0 * (double)D + 1.0);
+                const int was = s_hitToGuest;
+                s_hitToGuest = gi;
+                pushHit(dmg, ex, ez, true, dx / d * v, dy / d * v, dz / d * v);
+                s_hitToGuest = was;
+            }
+        }
         for (int n = 0; n < HostileManager::MAX_MOBS; n++) {
             Mob& m = s_mobs[n];
             if (!m.active || m.hs.health <= 0) continue;
@@ -286,10 +315,10 @@ namespace {
     struct Sink {
         void playerHit(int amount, double sx, double sz) { pushHit(amount, sx, sz, false, 0.0, 0.0, 0.0); }
         void addArrow(const Arrow& a) {
-            for (int i = 0; i < HostileManager::MAX_ARROWS; i++) if (!s_arrows[i].active) { s_arrows[i] = a; return; }
+            for (int i = 0; i < HostileManager::MAX_ARROWS; i++) if (!s_arrows[i].active) { s_arrows[i] = a; s_arrows[i].toGuest = s_hitToGuest; return; }
         }
         void addFireball(const Fireball& f) {
-            for (int i = 0; i < HostileManager::MAX_FIREBALLS; i++) if (!s_fireballs[i].active) { s_fireballs[i] = f; return; }
+            for (int i = 0; i < HostileManager::MAX_FIREBALLS; i++) if (!s_fireballs[i].active) { s_fireballs[i] = f; s_fireballs[i].toGuest = s_hitToGuest; return; }
         }
         void explode(Mob& m, float size) {
             if (s_explosionCount < MAX_EXPLOSIONS) { s_explosions[s_explosionCount++] = { m.x, m.y, m.z, size, false }; }
@@ -556,7 +585,7 @@ void HostileManager::tick(const ChunkManager& cm, float px, float py, float pz, 
                 m.x = m.prevX = tx; m.y = m.prevY = ty; m.z = m.prevZ = tz;
                 m.motionX = m.motionY = m.motionZ = 0.0; m.pathLen = 0; m.fallDistance = 0.0f;
             }
-        } else if (AnimalAI::shouldDespawn(m, w, pcx, pcz)) { m.active = false; continue; }
+        } else if (AnimalAI::shouldDespawn(m, w, pcx, pcz) && MobCull::farFromAnchors([&](int cx, int cz) { return AnimalAI::shouldDespawn(m, w, cx, cz); })) { m.active = false; continue; }
         // Far away and calm: the AI runs every other tick (the ghast shoots from far, the tamed wolf follows its owner, a chasing or dying mob keeps full speed)
         if (m.hkind != H_GHAST && !m.tamed && !m.hasTarget && m.hs.health > 0 && m.hs.hurtTime == 0 && MobCull::skipFar(m.x, m.z, (double)px, (double)pz, i)) {
             MobCull::freeze(m);
@@ -565,7 +594,20 @@ void HostileManager::tick(const ChunkManager& cm, float px, float py, float pz, 
             continue;
         }
         ++MobProf::c().hN;
-        HostileAI::tick(m, w, s_rng, pl, sink);
+        {   // 1.2: the nearer player (a tamed wolf stays with its owner, the host)
+            int toGuest = -1;   // 1.3: the nearest of every player
+            if (!(m.hkind == H_WOLF && m.tamed)) {
+                double best = pl.valid ? (pl.x - m.x) * (pl.x - m.x) + (pl.z - m.z) * (pl.z - m.z) : 1.0e30;
+                for (int gi = 0; gi < MAX_GUESTS; gi++) {
+                    if (!s_guestPl[gi].valid) continue;
+                    const double gx = s_guestPl[gi].x - m.x, gz = s_guestPl[gi].z - m.z;
+                    if (gx * gx + gz * gz < best) { best = gx * gx + gz * gz; toGuest = gi; }
+                }
+            }
+            s_hitToGuest = toGuest;
+            HostileAI::tick(m, w, s_rng, toGuest >= 0 ? s_guestPl[toGuest] : pl, sink);
+            s_hitToGuest = -1;
+        }
         if (m.active && m.hkind != H_GHAST) Partial::mobWalked(cm, m);   // pisotea la tierra de cultivo (el ghast vuela)
         collectDeath(m);
     }
@@ -580,14 +622,18 @@ void HostileManager::tick(const ChunkManager& cm, float px, float py, float pz, 
         Fireball& f = s_fireballs[i];
         if (!f.active) continue;
         if (!(fabs(f.x) < 1.0e6 && fabs(f.z) < 1.0e6 && f.y > -40.0 && f.y < 300.0) || !w.chunkReady(AnimalAI::chunkOf(f.x), AnimalAI::chunkOf(f.z))) { f.active = false; continue; }
-        HostileAI::fireballTick(f, w, pl, sink);
+        s_hitToGuest = f.toGuest >= 0 && f.toGuest < MAX_GUESTS && s_guestPl[(int)f.toGuest].valid ? f.toGuest : -1;
+        HostileAI::fireballTick(f, w, s_hitToGuest >= 0 ? s_guestPl[s_hitToGuest] : pl, sink);
+        s_hitToGuest = -1;
     }
 
     for (int i = 0; i < MAX_ARROWS; i++) {
         Arrow& a = s_arrows[i];
         if (!a.active) continue;
         if (!(fabs(a.x) < 1.0e6 && fabs(a.z) < 1.0e6 && a.y > -40.0 && a.y < 300.0) || !w.chunkReady(AnimalAI::chunkOf(a.x), AnimalAI::chunkOf(a.z))) { a.active = false; continue; }
-        HostileAI::arrowTick(a, w, s_rng, pl, sink);
+        s_hitToGuest = a.toGuest >= 0 && a.toGuest < MAX_GUESTS && s_guestPl[(int)a.toGuest].valid ? a.toGuest : -1;
+        HostileAI::arrowTick(a, w, s_rng, s_hitToGuest >= 0 ? s_guestPl[s_hitToGuest] : pl, sink);
+        s_hitToGuest = -1;
     }
 
     for (int i = 0; i < s_explosionCount; i++) explode(cm, w, pl, s_explosions[i].x, s_explosions[i].y, s_explosions[i].z, s_explosions[i].size, s_explosions[i].flaming);
@@ -597,15 +643,18 @@ void HostileManager::tick(const ChunkManager& cm, float px, float py, float pz, 
     // taiga, peso 2 contra 40 de los animales) y calamares (agua). El Nether solo tiene ghast y zombi cerdo (peso 10 y 10) y ni lobos ni calamares.
     if (playerAlive && --s_spawnTimer <= 0) {
         s_spawnTimer = 10 + s_rng.nextInt(10);
+        float spx = px, spy = py, spz = pz;
+        MobCull::spawnCentre(spx, spy, spz);   // 1.2: around the guest every other time (its own window on the host)
+        const int scx = AnimalAI::chunkOf(spx), scz = AnimalAI::chunkOf(spz);
         if (!s_peacefulMode && categoryCount(0) < monsterCap()) {
             int kind;
             if (s_nether) kind = s_rng.nextInt(2) == 0 ? H_GHAST : H_PIGZOMBIE;
             else { static const int LIST[5] = { H_SPIDER, H_ZOMBIE, H_SKELETON, H_CREEPER, H_SLIME }; kind = LIST[s_rng.nextInt(5)]; }
-            spawnPack(cm, w, kind, (double)px, (double)py, (double)pz, pcx, pcz);
+            spawnPack(cm, w, kind, (double)spx, (double)spy, (double)spz, scx, scz);
         }
         if (!s_nether) {
-            if (categoryCount(1) < halfCap(2) && s_rng.nextInt(4) == 0) spawnPack(cm, w, H_WOLF, (double)px, (double)py, (double)pz, pcx, pcz);
-            if (categoryCount(2) < halfCap(SQUID_CAP) && s_rng.nextInt(2) == 0) spawnPack(cm, w, H_SQUID, (double)px, (double)py, (double)pz, pcx, pcz);
+            if (categoryCount(1) < halfCap(2) && s_rng.nextInt(4) == 0) spawnPack(cm, w, H_WOLF, (double)spx, (double)spy, (double)spz, scx, scz);
+            if (categoryCount(2) < halfCap(SQUID_CAP) && s_rng.nextInt(2) == 0) spawnPack(cm, w, H_SQUID, (double)spx, (double)spy, (double)spz, scx, scz);
         }
     }
 }
@@ -617,6 +666,28 @@ void HostileManager::explodeAt(double x, double y, double z, float size, bool fl
 }
 
 void HostileManager::clearWolves() { s_pendingCount = 0; }
+
+void HostileManager::setGuest(bool valid, float x, float y, float z) { setGuestAt(0, valid, x, y, z); }
+
+void HostileManager::setGuestAt(int k, bool valid, float x, float y, float z) {
+    if (k < 0 || k >= MAX_GUESTS) return;
+    s_guestPl[k].x = x; s_guestPl[k].y = y; s_guestPl[k].z = z; s_guestPl[k].valid = valid;
+    if (!valid) {   // its pending hits go
+        int keep = 0;
+        for (int i = 0; i < s_guestHitCount; i++) if (s_guestHits[i].guest != k) s_guestHits[keep++] = s_guestHits[i];
+        s_guestHitCount = keep;
+    }
+}
+
+bool HostileManager::popGuestHit(PlayerHit& out) {
+    if (s_guestHitCount == 0) return false;
+    out = s_guestHits[0];
+    for (int i = 1; i < s_guestHitCount; i++) s_guestHits[i - 1] = s_guestHits[i];
+    s_guestHitCount--;
+    return true;
+}
+
+Mob* HostileManager::mobArray() { return s_mobs; }
 
 // wolves.dat: 'MWLF', version 1, cantidad, y por lobo: x, y, z (double), giro, vida y si esta sentado
 bool HostileManager::saveWolves(const char* path) {

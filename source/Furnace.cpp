@@ -68,7 +68,7 @@ void Furnace::remove(int gx, int gy, int gz) {
     if (d) clearEntry(*d);
 }
 
-bool Furnace::transferWithInventory(Inventory& inv, int invSlot, FurnaceData& f, int furnaceSlot) {
+bool Furnace::transferWithInventory(Inventory& inv, int invSlot, FurnaceData& f, int furnaceSlot, int split, bool pull) {
     if (invSlot < 0 || invSlot >= Inventory::TOTAL_SIZE) return false;
     if (furnaceSlot < 0 || furnaceSlot > 2) return false;
 
@@ -81,9 +81,11 @@ bool Furnace::transferWithInventory(Inventory& inv, int invSlot, FurnaceData& f,
         if (fs.empty) return false;
 
         if (invEmpty) {
-            inv.setSlotDirect(invSlot, fs.type, fs.count);
+            const int n = Inventory::splitAmount(fs.count, split);
+            inv.setSlotDirect(invSlot, fs.type, n);
             inv.setSlotDurability(invSlot, fs.durability);
-            clearSlot(fs);
+            fs.count -= n;
+            if (fs.count <= 0) clearSlot(fs);
             return true;
         }
 
@@ -92,7 +94,8 @@ bool Furnace::transferWithInventory(Inventory& inv, int invSlot, FurnaceData& f,
             int invCount = inv.getSlotCount(invSlot);
             int space = Inventory::MAX_STACK - invCount;
             if (space > 0) {
-                int toMove = (fs.count < space) ? fs.count : space;
+                const int want = Inventory::splitAmount(fs.count, split);
+                int toMove = (want < space) ? want : space;
                 inv.setSlotDirect(invSlot, invType, invCount + toMove);
                 fs.count -= toMove;
                 if (fs.count <= 0) clearSlot(fs);
@@ -107,19 +110,22 @@ bool Furnace::transferWithInventory(Inventory& inv, int invSlot, FurnaceData& f,
 
     // Slot del horno vacío: pasa la pila completa del inventario al horno
     if (fs.empty) {
+        const int n = Inventory::splitAmount(inv.getSlotCount(invSlot), split);
         fs.type = inv.getSlotType(invSlot);
-        fs.count = inv.getSlotCount(invSlot);
+        fs.count = n;
         fs.durability = inv.getSlotDurability(invSlot);
         fs.empty = false;
-        inv.setSlotDirect(invSlot, BlockType::AIR, 0);
+        inv.removeFromSlot(invSlot, n);
         return true;
     }
 
     // Slot del inventario vacío: la pila del horno vuelve al inventario
     if (invEmpty) {
-        inv.setSlotDirect(invSlot, fs.type, fs.count);
+        const int n = Inventory::splitAmount(fs.count, split);
+        inv.setSlotDirect(invSlot, fs.type, n);
         inv.setSlotDurability(invSlot, fs.durability);
-        clearSlot(fs);
+        fs.count -= n;
+        if (fs.count <= 0) clearSlot(fs);
         return true;
     }
 
@@ -128,11 +134,25 @@ bool Furnace::transferWithInventory(Inventory& inv, int invSlot, FurnaceData& f,
     int invCount = inv.getSlotCount(invSlot);
     int invDurability = inv.getSlotDurability(invSlot);
 
+    // 1.2: repeated L/R tap on the slot that is being filled from this furnace slot: keep taking out of the furnace
+    if (pull && split && invType == fs.type && !isTool(invType)) {
+        const int room = Inventory::MAX_STACK - invCount;
+        if (room <= 0) return false;
+        int n = Inventory::splitAmount(fs.count, split);
+        if (n > room) n = room;
+        inv.setSlotDirect(invSlot, invType, invCount + n);
+        inv.setSlotDurability(invSlot, invDurability);
+        fs.count -= n;
+        if (fs.count <= 0) clearSlot(fs);
+        return true;
+    }
+
     // Mismo tipo (las herramientas nunca se apilan): fusiona hacia el horno
     if (invType == fs.type && !isTool(invType)) {
         int space = Inventory::MAX_STACK - fs.count;
         if (space > 0) {
-            int toMove = (invCount < space) ? invCount : space;
+            const int want = Inventory::splitAmount(invCount, split);
+            int toMove = (want < space) ? want : space;
             fs.count += toMove;
             inv.removeFromSlot(invSlot, toMove);
             return true;

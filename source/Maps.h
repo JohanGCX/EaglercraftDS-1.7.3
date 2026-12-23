@@ -30,6 +30,15 @@ namespace Maps {
 
     // Color RGB (0..255) de un byte de mapa; false si el pixel esta sin explorar
     bool colorOf(u8 value, int& r, int& g, int& b);
+
+    // 1.2: player arrows in a multiplayer game, on the held map and the minimap. Colour by player slot: 0 = host (and single player)
+    // white, 1 blue, 2 red, 3 green (player 2, 3, 4). main.cpp sets them every game tick.
+    struct OtherPlayer { float x, z, yawDS; u8 slot; };
+    const int MAX_OTHERS = 3;
+    void setPlayers(int selfSlot, const OtherPlayer* others, int count);
+    int selfSlot();
+    int others(const OtherPlayer*& out);
+    void slotColor(int slot, int& r, int& g, int& b);
 }
 
 #endif
