@@ -2,6 +2,14 @@
 
 All notable changes to *Minecraft: Nintendo DS Edition* (Eaglercraft Beta 1.7.3 — Nintendo DS Port).
 
+## 1.2.1
+
+### Fixed
+- **Local multiplayer with 3-4 players** (DSi host): the blocks a guest placed or broke reached the host but not the other guests. They
+  only saw the side effects (flowing water, falling sand, a torch dropping...) or the whole chunk when they loaded it again, so each
+  console could show something different. The host now passes every guest's changes on to all the other guests. The 2-player mode was
+  not affected. Only the host needs 1.2.1 for the fix; 1.2 and 1.2.1 consoles can still play together.
+
 ## 1.2
 
 ### Added

@@ -191,18 +191,23 @@ void editHookOne(int gx, int gy, int gz);
 
 void editHook(int gx, int gy, int gz) {
     if (!s_d || s_applyingRemote) return;
-    if (s_suppress && gx == s_supX && gy == s_supY && gz == s_supZ) return;
-    if (s_multiHost) {   // 1.3: the change goes to every guest (but not back to the one it came from: s_applyingRemote)
+    const bool suppressed = s_suppress && gx == s_supX && gy == s_supY && gz == s_supZ;   // a guest's own change being applied here
+    if (s_multiHost) {   // 1.3: the change goes to every guest, but not back to the one it came from
+        // 1.2.1: a suppressed cell is skipped only for the guest that sent it (the context selected while its messages are handled).
+        // Before, the early return above dropped it for every guest: a guest's block changes reached the host but not the other guests
+        // (only their side effects did, or the whole chunk when a guest loaded it again).
         saveCtx();
         Data* keep = s_d;
+        const int sender = suppressed ? s_cur : -1;
         for (int g = 0; g < ctxCount(); g++) {
-            if (!s_ctx[g].guestIn || !s_ctx[g].d) continue;
+            if (g == sender || !s_ctx[g].guestIn || !s_ctx[g].d) continue;
             s_d = s_ctx[g].d;
             editHookOne(gx, gy, gz);
         }
         s_d = keep;
         return;
     }
+    if (suppressed) return;   // 2-player mode: the only guest made this change
     if (s_role == Mp::HOST && !s_guestIn) return;
     editHookOne(gx, gy, gz);
 }
