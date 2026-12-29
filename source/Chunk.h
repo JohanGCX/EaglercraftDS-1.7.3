@@ -54,6 +54,9 @@ public:
     static const int LOAD_PIECES = 3;
     bool readLoadPiece(void* file, int piece);
     bool finishLoad(const char* path, bool metaOk);
+    // 1.2.2: blocks and metadata were copied in from ChunkManager's RAM cache (rawBlocks / rawMeta): finish as a file load. It stays
+    // modified, because what it holds is not on the SD card yet.
+    void finishLoadFromMemory();
     bool loadFromFile(const char* path);   // lee el archivo (etapa 1); el chunk queda "cargando" hasta que continueLoad() devuelva true
     bool continueLoad();                   // etapa 2, repartida en cuadros: clima, bioma y colores, ocupacion. true = el chunk quedo completo
 
@@ -82,6 +85,11 @@ public:
     // leaf marks, torch support): the host runs them and sends what they change.
     static void (*s_editHook)(int gx, int gy, int gz);
     static bool s_quietRemote;
+    // 1.2.2: true while the world changes by itself (liquids, random ticks, falling sand, weather: main.cpp). Such a change marks a chunk
+    // for saving only if the player already changed it (or it was loaded from its file): an untouched chunk is regenerated from the seed
+    // instead. On a real DSi every chunk file write costs 30-150 ms, and in Standard worlds the water of springs and lakes "modified"
+    // almost every chunk right after it was generated, so walking around saved dozens of chunks (stutter, music cut).
+    static bool s_naturalEdit;
     static const int RAW_BLOCKS = WorldConfig::SIZE_X * WorldConfig::SIZE_Y * WorldConfig::SIZE_Z;   // the chunk file layout: blocks, then
     static const int RAW_META = RAW_BLOCKS / 2;                                                       // the metadata (4 bits per cell)
     u8* rawBlocks() { return (u8*)&blocks[0][0][0]; }
@@ -283,6 +291,12 @@ private:
     int columnMinY[WorldConfig::SIZE_X][WorldConfig::SIZE_Z];
     int columnMaxY[WorldConfig::SIZE_X][WorldConfig::SIZE_Z];
     bool modified = false;
+    bool playerTouched = false;   // 1.2.2: changed by the player (or something it caused) at least once, or loaded from its file
+    // 1.2.2: every change of a complete chunk; force = a change that is always kept (fire: a burnt forest stays burnt)
+    void touchModified(bool force = false) {
+        if (!s_naturalEdit || force) { modified = true; playerTouched = true; }
+        else if (playerTouched) modified = true;
+    }
 
     bool cacheRecalcPending = false;
     int cacheRecalcXi = 0, cacheRecalcZi = 0;

@@ -280,6 +280,7 @@ Render distance in world units = `8 * radius + 1` (`WorldConfig::renderDistance(
   (the original cause of crashes was fragmentation: no 67 KB contiguous block left). `poolKB()` reports the pool size on the debug screen. In a smaller mode only `windowCount` (9 / 25 / 49) slots are active (`maxChunks`).
   Extra chunks beyond the first 3×3 are created after the loading screen (`fillPending`).
 - Chunks outside the 3×3 window free their display lists (`Chunk::setInWindow`/`freeDisplayLists`).
+- **1.2.2 saving rules:** `Chunk::s_naturalEdit` is set by `main.cpp` around `tickLiquids`, `FallingBlocks::update` and `Weather::tick`; a change made then marks a chunk modified only if `playerTouched` (changed by the player once, or loaded from its file) or if it involves fire (`Chunk::touchModified`). Modified chunks leaving the window go to a **RAM write-back cache** in `ChunkManager` (`cachePut` / `loadFromCache` / `cacheWriteOne`, 12 KB each, DSi up to 2 MB, DS 8 chunks if RAM allows, off in multiplayer and the emulator edition), written one at a time when `setQuiet(true)` (standing still / menus / pause) or when the cache is 3/4 full, and all of it in `saveModifiedChunks`. Reason: on a DSi started from TWiLight Menu++ every SD operation costs 30-150 ms (file creation up to 650 ms), whatever its size.
 - File I/O for chunks goes through **queues** (`pendingLoadSlots`, `pendingSaveChunks`), one operation per frame each. Never do synchronous save+load in bursts.
 
 ### 7.3 Generation pipeline (`Chunk::update`, spread across many frames)

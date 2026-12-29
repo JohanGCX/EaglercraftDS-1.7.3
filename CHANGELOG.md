@@ -2,6 +2,22 @@
 
 All notable changes to *Minecraft: Nintendo DS Edition* (Eaglercraft Beta 1.7.3 — Nintendo DS Port).
 
+## 1.2.2
+
+### Fixed
+- **Stutter and 1 FPS drops on a DSi started from TWiLight Menu++** (DSi or DS mode), mostly in Standard and Retro worlds. Reading and
+  writing the SD card that way is very slow (each operation 30-150 ms, creating a file up to 650 ms), and the game wrote every changed chunk
+  it left behind while you walked. Now:
+  - **Only chunks you changed are saved.** Water from springs and lakes, falling sand, grass, snow... changing a chunk you never touched no
+    longer saves it: it is generated again from the seed when you come back. Chunks you changed (and chunks that already had a file) are
+    saved with everything in them, natural changes included. Fire is always kept.
+  - **Chunks wait in RAM** instead of being written at once: on a DSi up to 2 MB (about 170 chunks), on a DS a few if there is memory to
+    spare. One is written to the SD card at a quiet moment (standing still, a menu or the pause menu open), or steadily if the cache fills
+    up. Walking back to a cached chunk takes it from RAM. *Save game*, leaving the world and portals write the rest. Off in multiplayer.
+  - **The music** no longer turns a slow frame into a long freeze: after running dry it refills over a few frames instead of all at once.
+  - Leaving without saving now also discards the chunks still waiting in RAM, like the rest of what was not saved.
+- Far terrain (LOD) stayed dark after leaving a world at night and opening another one at day, until the time of day changed.
+
 ## 1.2.1
 
 ### Fixed

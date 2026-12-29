@@ -38,6 +38,7 @@
 static bool s_structureGenActive = false;
 void (*Chunk::s_editHook)(int, int, int) = nullptr;
 bool Chunk::s_quietRemote = false;
+bool Chunk::s_naturalEdit = false;
 
 void Chunk::noteEditSlow(int xi, int yi, int zi) {
     if (!generationComplete || loadStaging || s_structureGenActive) return;
@@ -2623,7 +2624,7 @@ void Chunk::putLiquidCell(int xi, int yi, int zi, BlockType type, int meta, cons
 
     if (oldType == BlockType::FIRE && type == BlockType::FIRE) { // la edad del fuego cambia: ni geometría ni luz
         liquidMetaSet(xi, yi, zi, meta);
-        modified = true;
+        touchModified(true);
         noteEdit(xi, yi, zi);
         return;
     }
@@ -2631,7 +2632,7 @@ void Chunk::putLiquidCell(int xi, int yi, int zi, BlockType type, int meta, cons
     if (isLiquidBlock(oldType) && isLiquidBlock(type) && liquidMaterial(oldType) == liquidMaterial(type)) {
         blocks[xi][yi][zi] = type;
         liquidMetaSet(xi, yi, zi, meta);
-        modified = true;
+        touchModified();
         noteEdit(xi, yi, zi);
     } else {
         setBlockDirect(xi, yi, zi, type, manager);
@@ -3879,7 +3880,7 @@ void Chunk::breakBlockAt(int xi, int yi, int zi, const ChunkManager* manager) {
     BlockType oldType = blocks[xi][yi][zi];
     const int oldMeta = liquidMetaGet(xi, yi, zi);
     blocks[xi][yi][zi] = BlockType::AIR;
-    modified = true;
+    touchModified(oldType == BlockType::FIRE);
     noteEdit(xi, yi, zi);
     rebuildColumnOccupancy(xi, zi);
     if (manager && generationComplete && (isRedstoneComponent(oldType) || oldType == BlockType::PISTON_HEAD)) Redstone::blockRemoved(*manager, chunkX * SIZE_X + xi, yi, chunkZ * SIZE_Z + zi, oldType, oldMeta);   // Block.onBlockRemoval
@@ -3971,7 +3972,7 @@ void Chunk::setBlockWithMeta(int xi, int yi, int zi, BlockType type, int meta, c
     if (xi < 0 || xi >= SIZE_X || yi < 0 || yi >= SIZE_Y || zi < 0 || zi >= SIZE_Z) return;
     setBlockDirect(xi, yi, zi, type, manager);
     liquidMetaSet(xi, yi, zi, meta & 15);   // setBlockDirect la dejo en 0
-    if (generationComplete) modified = true;
+    if (generationComplete) touchModified();
     markBandRangeDirty(yi - 1, yi + 1);
 }
 
@@ -3979,7 +3980,7 @@ void Chunk::setBlockMeta(int xi, int yi, int zi, int meta, const ChunkManager* m
     (void)manager;
     if (xi < 0 || xi >= SIZE_X || yi < 0 || yi >= SIZE_Y || zi < 0 || zi >= SIZE_Z) return;
     liquidMetaSet(xi, yi, zi, meta & 15);
-    if (generationComplete) modified = true;
+    if (generationComplete) touchModified();
     noteEdit(xi, yi, zi);
     markBandRangeDirty(yi - 1, yi + 1);
 }
@@ -3987,7 +3988,7 @@ void Chunk::setBlockMeta(int xi, int yi, int zi, int meta, const ChunkManager* m
 void Chunk::setMetaQuiet(int xi, int yi, int zi, int meta) {
     if (xi < 0 || xi >= SIZE_X || yi < 0 || yi >= SIZE_Y || zi < 0 || zi >= SIZE_Z) return;
     liquidMetaSet(xi, yi, zi, meta & 15);
-    if (generationComplete) modified = true;
+    if (generationComplete) touchModified();
     noteEdit(xi, yi, zi);
 }
 
@@ -4003,7 +4004,7 @@ void Chunk::setBlockDirect(int xi, int yi, int zi, BlockType type, const ChunkMa
     if (manager && generationComplete && !s_quietRemote && oldType != type && (isRedstoneComponent(oldType) || oldType == BlockType::PISTON_HEAD)) Redstone::blockRemoved(*manager, chunkX * SIZE_X + xi, yi, chunkZ * SIZE_Z + zi, oldType, oldMeta);
     if (manager && generationComplete && !s_structureGenActive && !s_quietRemote && oldType != type && (isLeavesBlock(oldType) || oldType == BlockType::OAK_LOG || oldType == BlockType::BIRCH_LOG || oldType == BlockType::SPRUCE_LOG))
         Trees::onBlockRemoved(*manager, chunkX * SIZE_X + xi, yi, chunkZ * SIZE_Z + zi, oldType);   // Block.onBlockRemoval de troncos y hojas
-    if (generationComplete) modified = true;   // lo que se escribe mientras el chunk se genera (arboles, menas, lagos) sale de la semilla: no hay que guardarlo
+    if (generationComplete) touchModified(oldType == BlockType::FIRE || type == BlockType::FIRE);   // lo que se escribe mientras el chunk se genera (arboles, menas, lagos) sale de la semilla: no hay que guardarlo
     noteEdit(xi, yi, zi);
 
     if (yi > highestGeneratedY) highestGeneratedY = yi;
@@ -4244,7 +4245,15 @@ bool Chunk::finishLoad(const char* path, bool metaOk) {
     }
     loadStaging = true;
     loadBiomeIdx = 0;
+    playerTouched = true;   // 1.2.2: it has a file: keep saving it, natural changes included
     return true;
+}
+
+void Chunk::finishLoadFromMemory() {
+    loadStaging = true;
+    loadBiomeIdx = 0;
+    playerTouched = true;
+    modified = true;
 }
 
 bool Chunk::loadFromFile(const char* path) {
@@ -4277,6 +4286,7 @@ bool Chunk::loadFromFile(const char* path) {
 
     loadStaging = true;      // el bioma y los colores (19 a 46 ms juntos) se calculan despues, repartidos en varios cuadros
     loadBiomeIdx = 0;
+    playerTouched = true;   // 1.2.2: it has a file: keep saving it, natural changes included
     return true;
 }
 

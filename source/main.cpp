@@ -2118,6 +2118,10 @@ Weather::load(); PortalLinks::load();
             }
             // 1.2: a dead host's chunk window follows its living guest (the dead one cannot move; the guest needs the world around it)
             if (Mp::isHost() && healthState.dead && urOk && !ur.dead && !Mp::wide()) { ucx = ur.x; ucz = ur.z; }
+            {   // 1.2.2: a quiet moment for the RAM cache of chunks to write one to the SD card (ChunkManager::cachePut)
+                const float mvx = player->getTickMoveX(), mvz = player->getTickMoveZ();
+                chunkManager->setQuiet(paused || inventoryOpen || craftingOpen || chestOpen || furnaceOpen || mvx * mvx + mvz * mvz < 0.0004f);
+            }
             PROF(Prof::UPDATE); chunkManager->update(ucx, ucz);
         }
         {   // 1.2: local multiplayer session: messages, chunk data, player state
@@ -3608,7 +3612,7 @@ Weather::load(); PortalLinks::load();
                 tramplePrevValid = false;
             }
             if (!Mp::isGuest()) {   // 1.2: the host runs the world; the guest gets what it changes as block events
-            { PROFSTEP("t liquids"); chunkManager->tickLiquids(); } // agua y lava: un tick del mundo por cada tick del juego
+            { PROFSTEP("t liquids"); Chunk::s_naturalEdit = true; chunkManager->tickLiquids(); Chunk::s_naturalEdit = false; } // agua y lava (y los ticks al azar): 1.2.2 cambios naturales
             { PROFSTEP("t redstone"); Redstone::tick(*chunkManager); } // redstone: ticks programados y placas de presion
             { PROFSTEP("t pistons"); Pistons::tick(*chunkManager); }  // bloques empujados por pistones
             }
@@ -3618,7 +3622,7 @@ Weather::load(); PortalLinks::load();
                 const int ogy = (int)floorf(player->y - 1.62f + 1.5f - 0.2f);
                 Redstone::lightOre(*chunkManager, ogx, ogy, ogz);
             }
-            { PROFSTEP("t falling"); FallingBlocks::update(*chunkManager); } // arena y grava cayendo
+            { PROFSTEP("t falling"); Chunk::s_naturalEdit = true; FallingBlocks::update(*chunkManager); Chunk::s_naturalEdit = false; } // arena y grava cayendo (1.2.2: natural)
             { PROFSTEP("t tnt"); TntManager::tick(*chunkManager); }       // TNT encendido: cae, parpadea y explota
             {   // flechas, bolas de nieve y huevos en vuelo; la flecha clavada del jugador se recoge al pisarla
                 // el jugador tambien es blanco de sus flechas (a los 5 ticks de vuelo) y de las del dispensador; dormido la caja mide 0,2
@@ -3636,7 +3640,7 @@ Weather::load(); PortalLinks::load();
                 AnimItems::tick(player->x, player->z, player->yaw, worldSpawnX, worldSpawnZ, computeCelestialAngle(gameTimeTicks));
                 // clima: lluvia/nieve/tormenta (solo en la superficie); el rayo daña al jugador a menos de 3 bloques (EntityLightningBolt -> onStruckByLightning: 5 de daño y fuego)
                 Clouds::tick();
-                { PROFSTEP("t weather"); Weather::tick(*chunkManager, player->x, player->y, player->z, currentDimension == 0); }   // 1.2: on the guest it shows the host's weather (Weather::setRemote)
+                { PROFSTEP("t weather"); Chunk::s_naturalEdit = true; Weather::tick(*chunkManager, player->x, player->y, player->z, currentDimension == 0); Chunk::s_naturalEdit = false; }   // 1.2.2: snow and ice are natural changes   // 1.2: on the guest it shows the host's weather (Weather::setRemote)
                 { PROFSTEP("t particles"); Particles::tick(*chunkManager, player->x, player->y, player->z); }
                 healthState.isPlayer = true; healthState.difficulty = Options::get().difficulty;
                 HostileManager::setPeaceful(Options::get().difficulty == 0 || Mp::isGuest());   // pacifico: sin monstruos (1.2: the guest has none of its own; the host's come with phase 5)

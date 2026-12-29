@@ -41,6 +41,9 @@ public:
     Chunk* getCenterChunk() const { return chunks[centerIndex]; }
     unsigned int getSeed() const { return seed; }
     int saveModifiedChunks();
+    // 1.2.2: main.cpp, every iteration: a quiet moment (standing still, a menu or the pause open) when a cached chunk may be written
+    void setQuiet(bool q) { quietNow = q; }
+    int cachedChunks() const { return cacheCount; }
     int saveFailures = 0;   // 1.2: chunk files that could not be written by the last saveModifiedChunks (pause menu: "Save failed")   // 1.1: also finishes the queued saves of chunks already out of the window (they were lost on quit)
     bool isBlockPresentAt(float x, float y, float z) const;
     void forceFullRecalculation() const;
@@ -191,6 +194,22 @@ private:
     bool forceRecenter = false;         // 1.1: the window changed: recompute the targets
     void applyMode(int mode);
     Chunk* saveCur = nullptr;
+    // 1.2.2: write-back RAM cache of modified chunks that left the window. Each SD operation costs 30-150 ms on a DSi started from
+    // TWiLight Menu++ (whatever its size), so instead of being written at once a chunk waits here (blocks + metadata, 12 KB) and is
+    // written whole at a quiet moment, at most one every 30 iterations (every 60 while moving once the cache is 3/4 full). Walking back
+    // takes it from here with no SD access. Save game, leaving and changing dimension write the rest (saveModifiedChunks). Off on the
+    // guest, in multiplayer and in the emulator edition; when full, chunks go to the old save queue.
+    struct CacheEntry { int cx, cz; u8* data; };
+    static const int CACHE_MAX = 192;
+    static const int CACHE_BYTES = Chunk::RAW_BLOCKS + Chunk::RAW_META;
+    CacheEntry cache[CACHE_MAX];
+    int cacheCount = 0, cacheCap = 0, cacheWriteWait = 0;
+    bool quietNow = false;
+    bool cachePut(Chunk* c);
+    int cacheFind(int cx, int cz) const;
+    void cacheDrop(int k);
+    bool loadFromCache(int i);
+    void cacheWriteOne();
     // 1.1: targets of the window move in progress (nearest first), created a few per frame
     int recX[CAP_CHUNKS], recZ[CAP_CHUNKS];
     int recCount = 0, recNext = 0, recCX = 0, recCZ = 0;

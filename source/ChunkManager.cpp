@@ -17,6 +17,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include "WorldSave.h"
+#include "Multiplayer.h"
 #include <new>
 #include <math.h>
 #include <stdio.h>
@@ -190,6 +191,15 @@ ChunkManager::ChunkManager(unsigned int seed_, int startChunkX, int startChunkZ)
         fileIndexBuild(seed);   // 1.1: which chunk files exist (see fileMayExist)
         fatWarmUp();            // 1.1: see fatWarmUp
     }
+#ifndef MC_EMULATOR
+    {   // 1.2.2: RAM cache size: on a DSi a quarter of the free RAM, at most 2 MB; on a DS only 8 chunks, and only with RAM to spare
+        const long freeKB = (long)Prof::freeRamKB();
+        long kb = isDSiMode() ? (freeKB / 4 < 2048 ? freeKB / 4 : 2048) : (freeKB > 1200 ? 96 : 0);
+        cacheCap = (int)(kb * 1024 / CACHE_BYTES);
+        if (cacheCap > CACHE_MAX) cacheCap = CACHE_MAX;
+        if (cacheCap < 4) cacheCap = 0;
+    }
+#endif
 
     for (int i = 0; i < maxChunks; i++) {
         chunks[i] = nullptr;
@@ -235,6 +245,8 @@ ChunkManager::~ChunkManager() {
     // chunks[] y la cola de guardado apuntan dentro del pool: se borra solo el pool
     finishCurrentSave();   // 1.1: never leave a chunk file half written
     cancelLoad();
+    for (int k = 0; k < cacheCount; k++) delete[] cache[k].data;   // 1.2.2: unsaved (saveModifiedChunks wrote them if the game saved)
+    cacheCount = 0;
     fileIndexFree();
     for (int p = 0; p < poolCount; p++) {
         delete pool[p];
@@ -476,10 +488,13 @@ int ChunkManager::findOrCreateSlot(int cx, int cz, const int* protectX, const in
     // ráfagas de varias escrituras de archivo en el mismo frame,
     // mismo motivo que ya tiene la cola de carga.
 #ifdef MC_EMULATOR
-    if (false) {   // emulator edition: nothing is saved, so a modified chunk that leaves the window is regenerated when it comes back
+    const bool keepIt = false;   // emulator edition: nothing is saved, so a modified chunk that leaves the window is regenerated when it comes back
 #else
-    if (chunks[farthestIndex]->isModified() && !s_noSaves && pendingSaveCount < maxChunks) {
+    const bool keepIt = chunks[farthestIndex]->isModified() && !s_noSaves;
 #endif
+    if (keepIt && cachePut(chunks[farthestIndex])) {   // 1.2.2: into the RAM cache, written later at a quiet moment
+        releaseChunk(chunks[farthestIndex]);
+    } else if (keepIt && pendingSaveCount < maxChunks) {
         pendingSaveChunks[pendingSaveCount++] = chunks[farthestIndex];
     } else {
         releaseChunk(chunks[farthestIndex]);
@@ -529,7 +544,9 @@ void ChunkManager::update(float playerX, float playerZ) {
         pendingLoadCount--;
         int i = pendingLoadSlots[pendingLoadCount];
 
-        if (slotUsed[i] && rescuePendingSave(i)) {
+        if (slotUsed[i] && loadFromCache(i)) {
+            // 1.2.2: back from the RAM cache, nothing to read
+        } else if (slotUsed[i] && rescuePendingSave(i)) {
             // 1.2: back from the save queue, nothing to read
         } else if (slotUsed[i]) {
             finishSavesOf(chunkPosX[i], chunkPosZ[i]);   // 1.1: walking back to a chunk whose save is still in pieces
@@ -545,6 +562,14 @@ void ChunkManager::update(float playerX, float playerZ) {
     }
 
     if (saveCur || pendingSaveCount > 0) stepPendingSave();
+    else if (cacheCount > 0) {   // 1.2.2: one cached chunk to the SD card at a quiet moment (or steadily when the cache fills up)
+        if (cacheWriteWait > 0) cacheWriteWait--;
+        const bool high = cacheCount * 4 >= cacheCap * 3;
+        if (cacheWriteWait == 0 && loadSlot < 0 && (quietNow || high)) {
+            cacheWriteOne();
+            cacheWriteWait = quietNow ? 30 : 60;
+        }
+    }
 
     // Cuántos chunks distintos reciben su turno normal de trabajo
     // este frame — 1 es muy lento en total, 9 (todos) causa los
@@ -802,9 +827,11 @@ bool ChunkManager::nearChunksPending() const {
 }
 
 void ChunkManager::setSkylightSubtract(int v) {
+    // 1.2.2: the far terrain's value is a static of Chunk, so it is set even when this manager already has v. A new manager starts at 0
+    // (day): entering a world at day after leaving one at night returned here early and the far terrain kept the night value
+    Chunk::setLodSkySubtract(v);
     if (v == skylightSubtract) return;
     skylightSubtract = v;
-    Chunk::setLodSkySubtract(v);   // 1.1
     for (int i = 0; i < maxChunks; i++) {
         if (slotUsed[i]) chunks[i]->markLightDirty();
     }
@@ -1495,12 +1522,71 @@ void ChunkManager::removeBlockLight(float worldX, float worldY, float worldZ) co
     floodFillBlockLight(relightSeeds, relightCount);
 }
 
+// ---- 1.2.2: RAM cache of modified chunks (see ChunkManager.h) ----
+int ChunkManager::cacheFind(int cx, int cz) const {
+    for (int k = 0; k < cacheCount; k++) if (cache[k].cx == cx && cache[k].cz == cz) return k;
+    return -1;
+}
+
+void ChunkManager::cacheDrop(int k) {
+    delete[] cache[k].data;
+    for (int j = k; j + 1 < cacheCount; j++) cache[j] = cache[j + 1];   // oldest first stays first
+    cacheCount--;
+}
+
+bool ChunkManager::cachePut(Chunk* c) {
+    if (cacheCap == 0 || Mp::active() || !c->isGenerationComplete()) return false;
+    const int old = cacheFind(c->getChunkX(), c->getChunkZ());
+    if (old >= 0) cacheDrop(old);
+    if (cacheCount >= cacheCap) return false;
+    u8* d = new (std::nothrow) u8[CACHE_BYTES];
+    if (!d) return false;
+    memcpy(d, c->rawBlocks(), Chunk::RAW_BLOCKS);
+    memcpy(d + Chunk::RAW_BLOCKS, c->rawMeta(), Chunk::RAW_META);
+    cache[cacheCount].cx = c->getChunkX();
+    cache[cacheCount].cz = c->getChunkZ();
+    cache[cacheCount].data = d;
+    cacheCount++;
+    return true;
+}
+
+bool ChunkManager::loadFromCache(int i) {
+    const int k = cacheFind(chunkPosX[i], chunkPosZ[i]);
+    if (k < 0) return false;
+    memcpy(chunks[i]->rawBlocks(), cache[k].data, Chunk::RAW_BLOCKS);
+    memcpy(chunks[i]->rawMeta(), cache[k].data + Chunk::RAW_BLOCKS, Chunk::RAW_META);
+    chunks[i]->finishLoadFromMemory();
+    loadingBiome[i] = true;   // as after a file load: awaitingLoad stays true until the biome and colours are done
+    cacheDrop(k);
+    return true;
+}
+
+void ChunkManager::cacheWriteOne() {
+    if (cacheCount <= 0) return;
+    PROFSTEP("chunk cache write");
+    const CacheEntry e = cache[0];
+    char name[96];
+    Chunk::getSaveFilenameFor(e.cx, e.cz, seed, name);
+    // rewritten in place when the file exists (as Chunk::saveToFile); one write for the whole chunk: each SD operation is what costs
+    FILE* f = fileMayExist(e.cx, e.cz) ? fopen(name, "r+b") : nullptr;
+    if (!f) f = fopen(name, "wb");
+    bool ok = false;
+    if (f) {
+        ok = fwrite(e.data, 1, CACHE_BYTES, f) == (size_t)CACHE_BYTES;
+        fclose(f);
+        fileIndexAdd(e.cx, e.cz);
+    }
+    if (!ok) saveFailures++;
+    cacheDrop(0);
+}
+
 int ChunkManager::saveModifiedChunks() {
     int savedCount = 0;
     saveFailures = 0;
     if (s_noSaves) return 0;   // 1.2: guest: the host saves
     finishCurrentSave();
     while (pendingSaveCount > 0) flushOnePendingSave();
+    while (cacheCount > 0) { cacheWriteOne(); savedCount++; }   // 1.2.2: the chunks waiting in the RAM cache
 
     for (int i = 0; i < maxChunks; i++) {
         if (!slotUsed[i]) continue;

@@ -10,7 +10,7 @@ A from-scratch port of Minecraft Beta 1.7.3 to the Nintendo DS, written in C++ w
 ![Platform](https://img.shields.io/badge/platform-Nintendo%20DS%20%2F%20DSi-red)
 ![Toolchain](https://img.shields.io/badge/toolchain-BlocksDS%20%2B%20libnds-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
-![Status](https://img.shields.io/badge/version-1.2.1-brightgreen)
+![Status](https://img.shields.io/badge/version-1.2.2-brightgreen)
 
 </div>
 
@@ -30,7 +30,7 @@ Java code could be consulted (via the decompiled Eaglercraft sources), the logic
 and wherever the DS could not keep up, the deviation is deliberate and documented in
 [Known differences](#known-differences-from-beta-173).
 
-> **Status:** 1.2.1 (a multiplayer fix for 1.2, see [CHANGELOG.md](CHANGELOG.md)). The game is feature-complete for what the hardware can carry and has been tested on
+> **Status:** 1.2.2 (fixes for 1.2: multiplayer, and stutter on a DSi started from TWiLight Menu++, see [CHANGELOG.md](CHANGELOG.md)). The game is feature-complete for what the hardware can carry and has been tested on
 > emulators and real hardware. 1.2 brings **local multiplayer** (up to 4 players with a DSi as host), new world types and many
 > quality-of-life additions (see [What's new in 1.2](#whats-new-in-12)); 1.1 brought 30 FPS, a longer view distance, faster world
 > generation and the original Beta 1.7.3 menus (see [What's new in 1.1](#whats-new-in-11)). Every change is listed in

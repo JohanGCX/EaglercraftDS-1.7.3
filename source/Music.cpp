@@ -40,6 +40,7 @@ namespace {
     FILE* s_file = nullptr;
     int   s_channel = -1;
     bool  s_eof = false;
+    bool  s_priming = false;        // 1.2.2: after an underrun the ring is filled again one block per frame, then the channel restarts
     u32   s_written = 0;            // samples decoded into the ring since the channel started (monotonic)
     u64   s_startTicks = 0;         // s_now when the channel started
     u64   s_nextStart = 0;          // s_now at which the next track may start
@@ -146,11 +147,7 @@ namespace {
     }
 
     // (Re)starts the hardware channel on a freshly filled ring. Continues from the current file position.
-    bool startChannel() {
-        stopChannel();
-        s_written = 0;
-        while (s_written < RING_SAMPLES - BLOCK_SAMPLES && decodeNext()) {}
-        if (s_written == 0) return false;
+    bool playRing() {   // starts the hardware channel on what is already decoded in the ring
         s_hwVolume = channelVolume();
         s_pan = channelPan();
         s_channel = soundPlaySample(s_ring, SoundFormat_16Bit, RING_SAMPLES * 2, RATE, (u8)s_hwVolume, (u8)s_pan, true, 0);
@@ -158,7 +155,17 @@ namespace {
         return s_channel >= 0;
     }
 
+    bool startChannel() {
+        stopChannel();
+        s_priming = false;
+        s_written = 0;
+        while (s_written < RING_SAMPLES - BLOCK_SAMPLES && decodeNext()) {}
+        if (s_written == 0) return false;
+        return playRing();
+    }
+
     void finishTrack() {
+        s_priming = false;
         stopChannel();
         closeFile();
         s_eof = false;
@@ -208,6 +215,7 @@ bool Music::recordCell(int& gx, int& gy, int& gz) {
 }
 
 void Music::playRecord(const char* name, float x, float y, float z, int gx, int gy, int gz) {
+    s_priming = false;
     stopChannel();          // lo que sonaba (musica de fondo u otro disco) se corta
     closeFile();
     s_eof = false;
@@ -236,12 +244,23 @@ void Music::update(bool inGame) {
     const bool want = sound && (Options::get().music || s_record);   // un disco suena aunque la musica de fondo este apagada (no si el sonido lo esta)
     if (!want) {
         if (s_channel >= 0 || s_file) { stopChannel(); closeFile(); s_eof = false; }
+        s_priming = false;
         s_record = false;
         s_waiting = false;
         s_noFiles = false;
         return;
     }
     if (s_noFiles && !s_record) return;
+
+    if (s_priming) {   // 1.2.2: refilling after an underrun, one SD block per frame (before, the whole ring at once: a long frame got longer)
+        const bool more = decodeNext();
+        if (!more && s_written == 0) { finishTrack(); return; }
+        if (!more || s_written >= RING_SAMPLES - BLOCK_SAMPLES) {
+            s_priming = false;
+            if (!playRing()) finishTrack();
+        }
+        return;
+    }
 
     if (s_channel < 0) {   // between tracks
         if (!s_waiting || (int)Options::get().musicWait != s_waitLevel) scheduleNext();   // first time, or the wait was changed in the menu: draw it again
@@ -266,8 +285,11 @@ void Music::update(bool inGame) {
         return;
     }
     if ((int)ahead <= 0 || ahead > RING_SAMPLES) {
-        // Underrun (a long frame, the world loading...): the ring was replayed. Refill it and restart the channel from the current file position.
-        if (!startChannel()) finishTrack();
+        // Underrun (a long frame, the world loading...): the ring was replayed. Stop the channel and refill it over the next frames
+        // (1.2.2: before, the whole ring at once, three SD reads in the same frame), then restart it from the current file position.
+        stopChannel();
+        s_written = 0;
+        s_priming = true;
         return;
     }
     // At most one SD sector per frame, only when there is room (plus the safety margin)
