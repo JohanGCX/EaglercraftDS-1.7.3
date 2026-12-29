@@ -7,6 +7,7 @@
 class GameplayHotbar {
 public:
     static u16* compose();  // 1.1: clean background in the RAM back buffer (returned); draw on it, then present()
+    static bool lastLoadOk();   // 1.1: false if the last compose() could not read ingamesubscreen (no memory): the background is black
     static void present();  // copies the back buffer to the bottom screen right after a vblank
 
     static bool isButton1Touched(int touchX, int touchY); // crafteo

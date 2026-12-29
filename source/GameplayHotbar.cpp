@@ -8,10 +8,13 @@ int GameplayHotbar::bgId = -1;
 
 // 1.1: ingamesubscreen.png comes from NitroFS. compose() leaves the clean background in the RAM back buffer (HotbarIcons draws the slots
 // on it) and present() copies it whole right after a vblank: no flicker.
+static bool s_loadOk = false;
 u16* GameplayHotbar::compose() {
-    ScreenImage::load(ScreenImage::SUB, "ingamesubscreen");
+    s_loadOk = ScreenImage::load(ScreenImage::SUB, "ingamesubscreen");
     return ScreenImage::compose16(ScreenImage::SUB);
 }
+
+bool GameplayHotbar::lastLoadOk() { return s_loadOk; }
 
 void GameplayHotbar::present() {
     bgId = ScreenImage::presentSub16();
